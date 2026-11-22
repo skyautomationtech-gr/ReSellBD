@@ -54,6 +54,7 @@ import { FeedbackForm } from '../feedback/FeedbackForm';
 import { ResellerSettings } from '../settings/ResellerSettings';
 import { SecurityFocusTarget } from '../settings/SecuritySection';
 import { PayoutFocusTarget } from '../settings/PayoutSettingsSection';
+import { NotificationFocusTarget } from '../settings/NotificationSettingsSection';
 import { INSTALLED_BUILD_NUMBER, INSTALLED_VERSION } from '../settings/AppVersionSection';
 import { AIMarketingModal } from '../marketing/AIMarketingModal';
 import { SocialShareModal } from '../inventory/SocialShareModal';
@@ -290,6 +291,7 @@ export const ResellerAccountHub: React.FC<ResellerAccountHubProps> = ({
   >(null);
   const [securityFocusTarget, setSecurityFocusTarget] = useState<SecurityFocusTarget | null>(null);
   const [payoutFocusTarget, setPayoutFocusTarget] = useState<PayoutFocusTarget | null>(null);
+  const [notificationFocusTarget, setNotificationFocusTarget] = useState<NotificationFocusTarget | null>(null);
 
   // Live metadata (real version & pending change request count)
   const [appVersionInfo, setAppVersionInfo] = useState<AppVersionConfig | null>(null);
@@ -942,20 +944,34 @@ export const ResellerAccountHub: React.FC<ResellerAccountHubProps> = ({
             id: 'notification_settings',
             categoryId: 'notifications_notices',
             title: 'Notification Settings',
-            description: 'Order alerts, sound, vibration & push preferences',
+            description: 'Types, push/email channels, sound, preview & quiet hours',
             icon: SlidersHorizontal,
             isLocked: isPendingUser,
-            keywords: ['notification settings', 'push', 'sound', 'vibration', 'quiet hours'],
+            keywords: [
+              'notification settings',
+              'push',
+              'email',
+              'sound',
+              'vibration',
+              'quiet hours',
+              'preview',
+              'promotional',
+              'new order',
+              'commission',
+              'wallet',
+              'withdrawal',
+            ],
             onSelect: () =>
-              openLockedOrRun(isPendingUser, 'Notification Settings', () =>
+              openLockedOrRun(isPendingUser, 'Notification Settings', () => {
+                setNotificationFocusTarget('master');
                 navigateToView({
                   type: 'settings',
                   section: 'notifications',
                   title: SETTINGS_SECTION_TITLES.notifications.title,
                   subtitle: SETTINGS_SECTION_TITLES.notifications.subtitle,
                   parentCategoryId: 'notifications_notices',
-                })
-              ),
+                });
+              }),
           },
         ],
       },
@@ -2177,6 +2193,8 @@ export const ResellerAccountHub: React.FC<ResellerAccountHubProps> = ({
                   onConsumeSecurityFocusTarget={() => setSecurityFocusTarget(null)}
                   initialPayoutFocusTarget={payoutFocusTarget}
                   onConsumePayoutFocusTarget={() => setPayoutFocusTarget(null)}
+                  initialNotificationFocusTarget={notificationFocusTarget}
+                  onConsumeNotificationFocusTarget={() => setNotificationFocusTarget(null)}
                 />
               )}
 

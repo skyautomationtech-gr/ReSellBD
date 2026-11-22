@@ -1,8 +1,13 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { collection, getDocs, doc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
-import { UserProfile, Notice, NoticeType } from '../../types';
-import { Bell, CheckCircle2, Megaphone, Loader2, Calendar, Tag } from 'lucide-react';
+import { UserProfile, Notice, NoticeType, UserNotificationPrefs } from '../../types';
+import {
+  getResolvedNotificationPrefs,
+  NOTIFICATION_PREFS_EVENT,
+  shouldDisplayNotificationForUser,
+} from '../../lib/notificationPrefs';
+import { Bell, CheckCircle2, Loader2 } from 'lucide-react';
 
 interface ResellerNoticeListProps {
   user: UserProfile;
@@ -10,21 +15,50 @@ interface ResellerNoticeListProps {
 
 const TYPE_CONFIG: Partial<Record<NoticeType, { label: string; bg: string; text: string; border: string }>> = {
   new_product: { label: 'New Product', bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200' },
-  offer: { label: 'Offer / Promotion', bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200' },
+  product_availability: { label: 'Product Stock', bg: 'bg-cyan-50', text: 'text-cyan-700', border: 'border-cyan-200' },
+  offer: { label: 'Promotional', bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200' },
+  promotional: { label: 'Promotional', bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200' },
   holiday_notice: { label: 'Holiday Notice', bg: 'bg-purple-50', text: 'text-purple-700', border: 'border-purple-200' },
-  maintenance: { label: 'System Maintenance', bg: 'bg-amber-50', text: 'text-amber-700', border: 'border-amber-200' },
-  payment_notice: { label: 'Payment Notice', bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200' },
+  maintenance: { label: 'System Maintenance', bg: 'bg-slate-100', text: 'text-slate-700', border: 'border-slate-200' },
+  important_notice: { label: 'Important Notice', bg: 'bg-rose-50', text: 'text-rose-700', border: 'border-rose-200' },
+  announcement: { label: 'Announcement', bg: 'bg-teal-50', text: 'text-teal-700', border: 'border-teal-200' },
+  app_update: { label: 'App Update', bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200' },
+  payment_notice: { label: 'Wallet Notice', bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200' },
+  wallet: { label: 'Wallet Activity', bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200' },
   commission: { label: 'Commission Credit', bg: 'bg-emerald-50', text: 'text-emerald-700', border: 'border-emerald-200' },
-  payout: { label: 'Withdrawal Payout', bg: 'bg-teal-50', text: 'text-teal-700', border: 'border-teal-200' },
+  payout: { label: 'Withdrawal', bg: 'bg-teal-50', text: 'text-teal-700', border: 'border-teal-200' },
+  withdrawal: { label: 'Withdrawal', bg: 'bg-teal-50', text: 'text-teal-700', border: 'border-teal-200' },
   new_order: { label: 'New Order', bg: 'bg-blue-50', text: 'text-blue-700', border: 'border-blue-200' },
-  order_status: { label: 'Order Update', bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200' },
-  general: { label: 'General Announcement', bg: 'bg-slate-50', text: 'text-slate-700', border: 'border-slate-200' },
+  order_status: { label: 'Order Status', bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200' },
+  security_alert: { label: 'Mandatory Security', bg: 'bg-rose-50', text: 'text-rose-700', border: 'border-rose-200' },
+  system: { label: 'System Notice', bg: 'bg-slate-100', text: 'text-slate-700', border: 'border-slate-200' },
+  general: { label: 'Announcement', bg: 'bg-slate-50', text: 'text-slate-700', border: 'border-slate-200' },
 };
 
 export const ResellerNoticeList: React.FC<ResellerNoticeListProps> = ({ user }) => {
   const [notices, setNotices] = useState<Notice[]>([]);
   const [readNoticeIds, setReadNoticeIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
+  const [livePrefs, setLivePrefs] = useState<UserNotificationPrefs>(() =>
+    getResolvedNotificationPrefs(user)
+  );
+
+  useEffect(() => {
+    setLivePrefs(getResolvedNotificationPrefs(user));
+  }, [user]);
+
+  useEffect(() => {
+    const handlePrefsUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ uid?: string; prefs?: UserNotificationPrefs }>).detail;
+      if (detail?.uid === user.uid && detail.prefs) {
+        setLivePrefs(detail.prefs);
+      }
+    };
+    window.addEventListener(NOTIFICATION_PREFS_EVENT, handlePrefsUpdate);
+    return () => {
+      window.removeEventListener(NOTIFICATION_PREFS_EVENT, handlePrefsUpdate);
+    };
+  }, [user.uid]);
 
   useEffect(() => {
     fetchNoticesAndReads();
@@ -73,6 +107,12 @@ export const ResellerNoticeList: React.FC<ResellerNoticeListProps> = ({ user }) 
     }
   };
 
+  const visibleNotices = useMemo(() => {
+    return notices.filter((n) =>
+      shouldDisplayNotificationForUser(n.type, livePrefs, n.metadata, (n as any).priority)
+    );
+  }, [notices, livePrefs]);
+
   const markAsRead = async (noticeId: string) => {
     if (readNoticeIds.has(noticeId)) return;
 
@@ -91,40 +131,47 @@ export const ResellerNoticeList: React.FC<ResellerNoticeListProps> = ({ user }) 
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Header Banner */}
-      <div className="flex items-center justify-between bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 bg-blue-600 rounded-2xl flex items-center justify-center text-white shadow-md shadow-blue-600/30">
-            <Bell className="w-6 h-6" />
+      <div className="flex items-center justify-between bg-white/90 backdrop-blur-md p-4 rounded-[12px] border border-slate-200/80 shadow-xs">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 bg-[#04203F] rounded-[10px] flex items-center justify-center text-white shrink-0">
+            <Bell className="w-5 h-5" />
           </div>
-          <div>
-            <h2 className="text-xl font-bold text-slate-900">Notifications & Announcements</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Stay updated with official offers, product drops, and sky automation updates.</p>
+          <div className="min-w-0">
+            <h2 className="text-[16px] font-bold text-[#04203F] truncate">Notifications & Announcements</h2>
+            <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+              Filtered according to your notification preferences
+            </p>
           </div>
         </div>
       </div>
 
       {/* Notice Feed */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100 font-bold text-xs text-slate-900 uppercase tracking-wider flex items-center justify-between">
-          <span>Notice Board ({notices.length})</span>
-          <span className="text-slate-400 font-normal text-[11px]">Click a notice to mark as read</span>
+      <div className="bg-white/90 backdrop-blur-md rounded-[12px] border border-slate-200/80 shadow-xs overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-100 font-bold text-[12px] text-slate-800 uppercase tracking-wider flex items-center justify-between gap-2">
+          <span>Notice Board ({visibleNotices.length})</span>
+          <span className="text-slate-400 font-normal normal-case text-[11px]">Tap a notice to mark read</span>
         </div>
 
         {loading ? (
           <div className="flex flex-col items-center justify-center py-12 text-slate-400 space-y-2">
-            <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
+            <Loader2 className="w-6 h-6 animate-spin text-[#0E9AA7]" />
             <p className="text-xs font-medium">Loading notifications...</p>
           </div>
-        ) : notices.length === 0 ? (
-          <div className="p-12 text-center text-slate-400 text-xs">
-            No notices or announcements at this time.
+        ) : visibleNotices.length === 0 ? (
+          <div className="p-10 text-center text-slate-400 text-xs">
+            No notices match your active notification settings right now.
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {notices.map((n) => {
-              const conf = TYPE_CONFIG[n.type] || { label: n.type ? n.type.replace(/_/g, ' ').toUpperCase() : 'Notification', bg: 'bg-indigo-50', text: 'text-indigo-700', border: 'border-indigo-200' };
+            {visibleNotices.map((n) => {
+              const conf = TYPE_CONFIG[n.type] || {
+                label: n.type ? n.type.replace(/_/g, ' ').toUpperCase() : 'Notification',
+                bg: 'bg-indigo-50',
+                text: 'text-indigo-700',
+                border: 'border-indigo-200',
+              };
               const isRead = readNoticeIds.has(n.id);
               const dateObj = n.createdAt?.toDate ? n.createdAt.toDate() : new Date(n.createdAt || 0);
               const formattedDate = dateObj.toLocaleDateString('en-GB', {
@@ -139,18 +186,18 @@ export const ResellerNoticeList: React.FC<ResellerNoticeListProps> = ({ user }) 
                 <div
                   key={n.id}
                   onClick={() => markAsRead(n.id)}
-                  className={`p-5 transition-all cursor-pointer ${
-                    isRead ? 'bg-white hover:bg-slate-50' : 'bg-blue-50/40 hover:bg-blue-50/70 border-l-4 border-blue-600'
+                  className={`p-4 transition-colors cursor-pointer ${
+                    isRead ? 'bg-white hover:bg-slate-50/80' : 'bg-teal-50/40 hover:bg-teal-50/70 border-l-4 border-[#0E9AA7]'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="space-y-2 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase ${conf.bg} ${conf.text} border ${conf.border}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-1.5 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${conf.bg} ${conf.text} border ${conf.border}`}>
                           {conf.label}
                         </span>
                         {!isRead && (
-                          <span className="px-2 py-0.5 bg-blue-600 text-white rounded-full text-[9px] font-black uppercase tracking-wider">
+                          <span className="px-1.5 py-0.5 bg-[#0E9AA7] text-white rounded-md text-[9px] font-extrabold uppercase tracking-wider">
                             NEW
                           </span>
                         )}
@@ -159,20 +206,20 @@ export const ResellerNoticeList: React.FC<ResellerNoticeListProps> = ({ user }) 
                         </span>
                       </div>
 
-                      <h4 className="font-bold text-slate-900 text-sm">{n.title}</h4>
-                      <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-line bg-slate-50/80 p-3.5 rounded-xl border border-slate-200">
+                      <h4 className="font-semibold text-slate-900 text-[14px] leading-snug">{n.title}</h4>
+                      <p className="text-[12px] text-slate-700 leading-relaxed whitespace-pre-line bg-slate-50/80 p-3 rounded-[10px] border border-slate-200/80">
                         {n.message}
                       </p>
                     </div>
 
-                    <div className="pt-1">
+                    <div className="pt-1 shrink-0">
                       {isRead ? (
                         <span title="Read">
-                          <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500" />
                         </span>
                       ) : (
                         <span title="Unread">
-                          <div className="w-3 h-3 bg-blue-600 rounded-full animate-pulse" />
+                          <div className="w-2.5 h-2.5 bg-[#0E9AA7] rounded-full" />
                         </span>
                       )}
                     </div>

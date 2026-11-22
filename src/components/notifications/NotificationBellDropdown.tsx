@@ -1,8 +1,13 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { collection, getDocs, doc, setDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
-import { UserProfile, Notice } from '../../types';
-import { Bell, Check, ChevronRight, X, Sparkles, AlertCircle } from 'lucide-react';
+import { UserProfile, Notice, UserNotificationPrefs } from '../../types';
+import {
+  getResolvedNotificationPrefs,
+  NOTIFICATION_PREFS_EVENT,
+  shouldDisplayNotificationForUser,
+} from '../../lib/notificationPrefs';
+import { Bell, ChevronRight, X } from 'lucide-react';
 
 import { requestAndRegisterPushNotifications } from '../../lib/pushNotifications';
 
@@ -19,7 +24,27 @@ export const NotificationBellDropdown: React.FC<NotificationBellDropdownProps> =
   const [notices, setNotices] = useState<Notice[]>([]);
   const [readNoticeIds, setReadNoticeIds] = useState<Set<string>>(new Set());
   const [permissionPromptVisible, setPermissionPromptVisible] = useState(false);
+  const [livePrefs, setLivePrefs] = useState<UserNotificationPrefs>(() =>
+    getResolvedNotificationPrefs(user)
+  );
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setLivePrefs(getResolvedNotificationPrefs(user));
+  }, [user]);
+
+  useEffect(() => {
+    const handlePrefsUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ uid?: string; prefs?: UserNotificationPrefs }>).detail;
+      if (detail?.uid === user.uid && detail.prefs) {
+        setLivePrefs(detail.prefs);
+      }
+    };
+    window.addEventListener(NOTIFICATION_PREFS_EVENT, handlePrefsUpdate);
+    return () => {
+      window.removeEventListener(NOTIFICATION_PREFS_EVENT, handlePrefsUpdate);
+    };
+  }, [user.uid]);
 
   useEffect(() => {
     // Check Notification permissions
@@ -109,7 +134,13 @@ export const NotificationBellDropdown: React.FC<NotificationBellDropdownProps> =
     }
   };
 
-  const unreadCount = notices.filter((n) => !readNoticeIds.has(n.id)).length;
+  const visibleNotices = useMemo(() => {
+    return notices.filter((n) =>
+      shouldDisplayNotificationForUser(n.type, livePrefs, n.metadata, (n as any).priority)
+    );
+  }, [notices, livePrefs]);
+
+  const unreadCount = visibleNotices.filter((n) => !readNoticeIds.has(n.id)).length;
 
   return (
     <div ref={dropdownRef} className="relative">
@@ -161,12 +192,12 @@ export const NotificationBellDropdown: React.FC<NotificationBellDropdownProps> =
 
           {/* List */}
           <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
-            {notices.length === 0 ? (
+            {visibleNotices.length === 0 ? (
               <div className="p-6 text-center text-slate-400 text-xs font-medium">
                 No new notifications available.
               </div>
             ) : (
-              notices.slice(0, 6).map((n) => {
+              visibleNotices.slice(0, 6).map((n) => {
                 const isRead = readNoticeIds.has(n.id);
                 return (
                   <div

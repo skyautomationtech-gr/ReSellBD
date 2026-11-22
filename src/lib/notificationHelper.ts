@@ -1,16 +1,41 @@
 import { collection, addDoc, serverTimestamp, query, onSnapshot, orderBy, limit } from 'firebase/firestore';
 import { auth, db } from './firebase';
-import { UserProfile } from '../types';
+import { NotificationSoundId, UserProfile } from '../types';
+import {
+  getResolvedNotificationPrefs,
+  isMandatoryNotificationType,
+  isWithinQuietHours,
+  playNotificationTone,
+  readCachedNotificationPrefs,
+  shouldDisplayNotificationForUser,
+} from './notificationPrefs';
 
 export interface AppNotificationInput {
   title: string;
   message: string;
-  type?: 'new_order' | 'order_status' | 'commission' | 'payout' | 'change_request' | 'general' | 'notice' | 'support';
+  type?:
+    | 'new_order'
+    | 'order_status'
+    | 'commission'
+    | 'wallet'
+    | 'payout'
+    | 'withdrawal'
+    | 'new_product'
+    | 'product_availability'
+    | 'important_notice'
+    | 'announcement'
+    | 'app_update'
+    | 'promotional'
+    | 'change_request'
+    | 'security_alert'
+    | 'general'
+    | 'notice'
+    | 'support';
   targetAudience?: 'all' | 'admin' | 'reseller';
   targetResellerId?: string | null;
   targetResellerName?: string | null;
   metadata?: Record<string, any>;
-  priority?: 'low' | 'normal' | 'high';
+  priority?: 'low' | 'normal' | 'high' | 'mandatory';
 }
 
 /**
@@ -45,53 +70,14 @@ export async function createAppNotification(input: AppNotificationInput): Promis
 /**
  * Plays a pleasant in-app chime sound using Web Audio API synthesis
  */
-export function playNotificationChime() {
-  try {
-    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioContextClass) return;
-
-    const ctx = new AudioContextClass();
-    if (ctx.state === 'suspended') {
-      ctx.resume();
-    }
-
-    const now = ctx.currentTime;
-
-    // First tone (E5 ~ 659Hz)
-    const osc1 = ctx.createOscillator();
-    const gain1 = ctx.createGain();
-    osc1.type = 'sine';
-    osc1.frequency.setValueAtTime(659.25, now);
-    gain1.gain.setValueAtTime(0, now);
-    gain1.gain.linearRampToValueAtTime(0.18, now + 0.04);
-    gain1.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-
-    osc1.connect(gain1);
-    gain1.connect(ctx.destination);
-    osc1.start(now);
-    osc1.stop(now + 0.35);
-
-    // Second tone (A5 ~ 880Hz - higher pleasant pitch)
-    const osc2 = ctx.createOscillator();
-    const gain2 = ctx.createGain();
-    osc2.type = 'sine';
-    osc2.frequency.setValueAtTime(880.0, now + 0.12);
-    gain2.gain.setValueAtTime(0, now + 0.12);
-    gain2.gain.linearRampToValueAtTime(0.22, now + 0.16);
-    gain2.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
-
-    osc2.connect(gain2);
-    gain2.connect(ctx.destination);
-    osc2.start(now + 0.12);
-    osc2.stop(now + 0.55);
-
-    // Vibrate mobile if available
-    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-      navigator.vibrate([80, 40, 80]);
-    }
-  } catch (err) {
-    console.debug('Could not play audio chime:', err);
-  }
+export function playNotificationChime(
+  soundId: NotificationSoundId = 'chime',
+  options?: { playAudio?: boolean; vibrate?: boolean }
+) {
+  playNotificationTone(soundId, {
+    playAudio: options?.playAudio !== false,
+    vibrate: options?.vibrate !== false,
+  });
 }
 
 /**
@@ -115,7 +101,7 @@ export function showSystemNotification(title: string, body: string, data?: any) 
 
 /**
  * Realtime listener for incoming user notifications.
- * Automatically triggers banner popups and sounds.
+ * Respects local & Firestore notificationPrefs (types, master switch, quiet hours, sound, vibration, preview).
  */
 export function subscribeToRealtimeNotifications(
   user: UserProfile,
@@ -127,6 +113,8 @@ export function subscribeToRealtimeNotifications(
   const noticesQuery = query(collection(db, 'notices'), orderBy('createdAt', 'desc'), limit(15));
 
   const unsubscribe = onSnapshot(noticesQuery, (snapshot) => {
+    const livePrefs = readCachedNotificationPrefs(user.uid) || getResolvedNotificationPrefs(user);
+
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'added') {
         const data = change.doc.data();
@@ -147,6 +135,11 @@ export function subscribeToRealtimeNotifications(
         const canView = isAudienceAll || isAudienceAdmin || isAudienceReseller || isTargetReseller;
         if (!canView) return;
 
+        // Enforce user notification preferences (except mandatory security/system notices)
+        if (!shouldDisplayNotificationForUser(data.type, livePrefs, data.metadata, data.priority)) {
+          return;
+        }
+
         // Check if created recently (avoid spamming on initial historical fetch)
         const createdAtTime = data.createdAt?.toDate
           ? data.createdAt.toDate().getTime()
@@ -155,17 +148,28 @@ export function subscribeToRealtimeNotifications(
           : Date.now();
 
         if (createdAtTime >= sessionStartTime) {
-          // Play sound
-          playNotificationChime();
+          const isMandatory = isMandatoryNotificationType(data.type, data.metadata, data.priority);
+          const quietActive = !isMandatory && isWithinQuietHours(livePrefs);
+
+          if (!quietActive && (livePrefs.sound || livePrefs.vibration)) {
+            playNotificationTone(livePrefs.soundId, {
+              playAudio: livePrefs.sound,
+              vibrate: livePrefs.vibration,
+            });
+          }
 
           const title = data.title || 'ReSellBD Alert';
-          const body = data.message || data.content || '';
+          const rawBody = data.message || data.content || '';
+          const visibleBody =
+            livePrefs.preview === false && !isMandatory
+              ? 'Preview hidden — open ReSellBD to view details.'
+              : rawBody;
 
           // Show in-app banner
           onNewNotification({
             id,
             title,
-            body,
+            body: visibleBody,
             data: {
               ...data.metadata,
               type: data.type,
@@ -173,8 +177,10 @@ export function subscribeToRealtimeNotifications(
             },
           });
 
-          // Show system notification
-          showSystemNotification(title, body, data.metadata);
+          // Show system notification when push channel is enabled (or mandatory) and not silenced
+          if ((livePrefs.push || isMandatory) && !quietActive) {
+            showSystemNotification(title, visibleBody, data.metadata);
+          }
         }
       }
     });

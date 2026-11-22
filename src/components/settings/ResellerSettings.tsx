@@ -32,7 +32,10 @@ import { useScrollToTop } from '../../utils/scrollToTop';
 import { AccountProfileSection } from './AccountProfileSection';
 import { PayoutSettingsSection, PayoutFocusTarget } from './PayoutSettingsSection';
 import { SecuritySection, SecurityFocusTarget } from './SecuritySection';
-import { NotificationSettingsSection } from './NotificationSettingsSection';
+import {
+  NotificationFocusTarget,
+  NotificationSettingsSection,
+} from './NotificationSettingsSection';
 import { AppPreferencesSection } from './AppPreferencesSection';
 import { AppVersionSection, INSTALLED_BUILD_NUMBER, INSTALLED_VERSION } from './AppVersionSection';
 import { AccountInfoSection } from './AccountInfoSection';
@@ -57,6 +60,8 @@ export interface ResellerSettingsProps {
   onConsumeSecurityFocusTarget?: () => void;
   initialPayoutFocusTarget?: PayoutFocusTarget | null;
   onConsumePayoutFocusTarget?: () => void;
+  initialNotificationFocusTarget?: NotificationFocusTarget | null;
+  onConsumeNotificationFocusTarget?: () => void;
 }
 
 export const ResellerSettings: React.FC<ResellerSettingsProps> = ({ 
@@ -73,6 +78,8 @@ export const ResellerSettings: React.FC<ResellerSettingsProps> = ({
   onConsumeSecurityFocusTarget,
   initialPayoutFocusTarget = null,
   onConsumePayoutFocusTarget,
+  initialNotificationFocusTarget = null,
+  onConsumeNotificationFocusTarget,
 }) => {
   const [activeSection, setActiveSection] = useState<'menu' | 'account' | 'payout' | 'changeRequests' | 'security' | 'notifications' | 'preferences' | 'version' | 'info' | 'support' | 'privacy' | 'actions'>(initialSection);
   const [selectedPolicyKey, setSelectedPolicyKey] = useState<string | null>(null);
@@ -1621,6 +1628,9 @@ export const ResellerSettings: React.FC<ResellerSettingsProps> = ({
           user={profile}
           canAccessFullApp={canAccessFullApp}
           onOpenLockedModal={onOpenLockedModal}
+          hideHeader={hideHeader}
+          initialFocusTarget={initialNotificationFocusTarget}
+          onConsumeFocusTarget={onConsumeNotificationFocusTarget}
           onRefreshUser={async () => {
             try {
               const snap = await getDoc(doc(db, "users", user.uid));

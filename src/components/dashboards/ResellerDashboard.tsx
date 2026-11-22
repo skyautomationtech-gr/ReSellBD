@@ -21,6 +21,11 @@ import { AccessLockedModal } from '../auth/AccessLockedModal';
 import { AnimatedCounter } from '../common/AnimatedCounter';
 import { resetAppScroll } from '../../utils/scrollToTop';
 import { formatResellerId } from '../../lib/resellerIdHelper';
+import {
+  getResolvedNotificationPrefs,
+  NOTIFICATION_PREFS_EVENT,
+  shouldDisplayNotificationForUser,
+} from '../../lib/notificationPrefs';
 
 interface ResellerDashboardProps {
   user: UserProfile;
@@ -126,12 +131,20 @@ export const ResellerDashboard: React.FC<ResellerDashboardProps> = ({ user, onLo
     const handleFullscreenOverlay = (e: any) => {
       setIsFullscreenOverlayOpen(Boolean(e.detail?.open));
     };
+    const handlePrefsChange = (e: Event) => {
+      const detail = (e as CustomEvent<{ uid?: string }>).detail;
+      if (!detail?.uid || detail.uid === user.uid) {
+        fetchResellerStats();
+      }
+    };
     window.addEventListener('sky_navigate_tab', handlePushNav);
     window.addEventListener('sky_fullscreen_overlay', handleFullscreenOverlay);
+    window.addEventListener(NOTIFICATION_PREFS_EVENT, handlePrefsChange);
     return () => {
       unsubChat();
       window.removeEventListener('sky_navigate_tab', handlePushNav);
       window.removeEventListener('sky_fullscreen_overlay', handleFullscreenOverlay);
+      window.removeEventListener(NOTIFICATION_PREFS_EVENT, handlePrefsChange);
     };
   }, [user.uid]);
 
@@ -266,11 +279,15 @@ export const ResellerDashboard: React.FC<ResellerDashboardProps> = ({ user, onLo
         }
       });
 
+      const resolvedPrefs = getResolvedNotificationPrefs(user);
       let unreadCount = 0;
       noticesSnap.forEach((docN) => {
         const n = docN.data();
         if (n.targetAudience === 'all' || n.targetResellerId === user.uid) {
-          if (!reads.has(docN.id)) {
+          if (
+            !reads.has(docN.id) &&
+            shouldDisplayNotificationForUser(n.type, resolvedPrefs, n.metadata, n.priority)
+          ) {
             unreadCount++;
           }
         }

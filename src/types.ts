@@ -19,6 +19,36 @@ export interface PayoutMethod {
   addedAt: any;
 }
 
+export type NotificationSoundId = 'chime' | 'bell' | 'ping' | 'marimba' | 'pulse';
+
+export interface UserNotificationPrefs {
+  masterEnabled: boolean;
+  // Types (default ON except promotional)
+  newOrder: boolean;
+  orderStatus: boolean;
+  commission: boolean;
+  wallet: boolean;
+  withdrawal: boolean;
+  newProduct: boolean;
+  productAvailability: boolean;
+  importantNotice: boolean;
+  announcement: boolean;
+  appUpdate: boolean;
+  promotional: boolean;
+  // Channels
+  push: boolean;
+  email: boolean;
+  // Sound & feel
+  sound: boolean;
+  soundId: NotificationSoundId;
+  vibration: boolean;
+  preview: boolean;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+  updatedAt?: any;
+}
+
 export interface NotificationPreferences {
   newOrder?: boolean;
   payout?: boolean;
@@ -157,6 +187,7 @@ export interface UserProfile {
   appLockEnabled?: boolean;
   appLockPinHash?: string | null;
   appLockPinLength?: number;
+  notificationPrefs?: UserNotificationPrefs;
   notificationPreferences?: NotificationPreferences;
   securityPrefs?: SecurityPreferences;
   fcmTokens?: string[];
@@ -460,7 +491,28 @@ export interface CommissionSettings {
 }
 
 // Phase 5 Types
-export type NoticeType = 'new_product' | 'offer' | 'holiday_notice' | 'maintenance' | 'payment_notice' | 'new_order' | 'order_status' | 'commission' | 'payout' | 'change_request' | 'general';
+export type NoticeType =
+  | 'new_product'
+  | 'product_availability'
+  | 'offer'
+  | 'promotional'
+  | 'holiday_notice'
+  | 'maintenance'
+  | 'payment_notice'
+  | 'wallet'
+  | 'new_order'
+  | 'order_status'
+  | 'commission'
+  | 'payout'
+  | 'withdrawal'
+  | 'important_notice'
+  | 'announcement'
+  | 'app_update'
+  | 'change_request'
+  | 'change_request_decision'
+  | 'security_alert'
+  | 'system'
+  | 'general';
 export type NoticeAudience = 'all' | 'specific' | 'admin' | 'reseller';
 
 export interface Notice {

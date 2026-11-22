@@ -142,7 +142,44 @@ async function sendPushToTokens(tokens, payload) {
 }
 
 /**
- * Checks whether the current time falls within user's configured quiet hours.
+ * Resolves canonical users/{uid}.notificationPrefs with legacy fallback & defaults
+ * (all switches default true EXCEPT promotional: false and quietHoursEnabled: false).
+ */
+function resolveNotificationPrefs(userData) {
+  const raw = (userData && userData.notificationPrefs) || {};
+  const leg = (userData && userData.notificationPreferences) || {};
+  const pickBool = (val, fallback) => (typeof val === 'boolean' ? val : fallback);
+
+  return {
+    masterEnabled: pickBool(raw.masterEnabled, true),
+    newOrder: pickBool(raw.newOrder, pickBool(leg.newOrder, pickBool(leg.orderUpdates, true))),
+    orderStatus: pickBool(raw.orderStatus, pickBool(leg.orderUpdates, true)),
+    commission: pickBool(raw.commission, pickBool(leg.commission, pickBool(leg.commissionCredited, true))),
+    wallet: pickBool(raw.wallet, pickBool(leg.walletActivity, true)),
+    withdrawal: pickBool(raw.withdrawal, pickBool(leg.payout, pickBool(leg.payoutUpdates, true))),
+    newProduct: pickBool(raw.newProduct, pickBool(leg.newProducts, true)),
+    productAvailability: pickBool(raw.productAvailability, true),
+    importantNotice: pickBool(raw.importantNotice, pickBool(leg.importantNotice, pickBool(leg.importantNotices, true))),
+    announcement: pickBool(raw.announcement, pickBool(leg.importantNotices, true)),
+    appUpdate: pickBool(raw.appUpdate, pickBool(leg.appUpdate, pickBool(leg.appUpdates, true))),
+    promotional: pickBool(raw.promotional, pickBool(leg.promotional, pickBool(leg.promotions, false))),
+    push: pickBool(raw.push, true),
+    email: pickBool(raw.email, true),
+    sound: pickBool(raw.sound, pickBool(leg.sound, true)),
+    vibration: pickBool(raw.vibration, pickBool(leg.vibration, true)),
+    preview: pickBool(raw.preview, true),
+    quietHoursEnabled: pickBool(raw.quietHoursEnabled, pickBool(leg.quietHoursEnabled, false)),
+    quietHoursStart: typeof raw.quietHoursStart === 'string' && /^\d{2}:\d{2}$/.test(raw.quietHoursStart)
+      ? raw.quietHoursStart
+      : (typeof leg.quietHoursStart === 'string' ? leg.quietHoursStart : '22:00'),
+    quietHoursEnd: typeof raw.quietHoursEnd === 'string' && /^\d{2}:\d{2}$/.test(raw.quietHoursEnd)
+      ? raw.quietHoursEnd
+      : (typeof leg.quietHoursEnd === 'string' ? leg.quietHoursEnd : '07:00'),
+  };
+}
+
+/**
+ * Checks whether the current time falls within user's configured quiet hours (Asia/Dhaka UTC+6).
  */
 function isWithinQuietHours(notifPref) {
   if (!notifPref || !notifPref.quietHoursEnabled) return false;
@@ -166,6 +203,165 @@ function isWithinQuietHours(notifPref) {
   } catch (_e) {
     return false;
   }
+}
+
+function mapNoticeTypeToPrefKey(rawType, metadata, priority) {
+  if (
+    (metadata && (metadata.mandatory === true || metadata.isMandatory === true)) ||
+    priority === 'mandatory'
+  ) {
+    return '__mandatory__';
+  }
+  const normalized = String(rawType || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  switch (normalized) {
+    case 'security':
+    case 'security_alert':
+    case 'admin_security_alert':
+    case 'force_logout':
+    case 'password_change':
+    case 'otp':
+    case 'account_status':
+    case 'suspension':
+    case 'approval':
+    case 'reseller_approval':
+    case 'system_mandatory':
+    case 'change_request':
+    case 'change_request_decision':
+    case 'system':
+      return '__mandatory__';
+    case 'new_order':
+    case 'order_created':
+      return 'newOrder';
+    case 'order_status':
+    case 'order_update':
+    case 'order_updates':
+      return 'orderStatus';
+    case 'commission':
+    case 'commission_credited':
+      return 'commission';
+    case 'wallet':
+    case 'wallet_activity':
+    case 'payment_notice':
+    case 'deposit':
+    case 'adjustment':
+      return 'wallet';
+    case 'payout':
+    case 'withdrawal':
+    case 'payout_update':
+      return 'withdrawal';
+    case 'new_product':
+    case 'product_added':
+      return 'newProduct';
+    case 'product_availability':
+    case 'low_stock':
+    case 'restock':
+    case 'stock_alert':
+      return 'productAvailability';
+    case 'important_notice':
+    case 'notice':
+    case 'holiday_notice':
+    case 'maintenance':
+    case 'urgent_notice':
+      return 'importantNotice';
+    case 'app_update':
+    case 'app_updates':
+    case 'version_update':
+      return 'appUpdate';
+    case 'offer':
+    case 'promotional':
+    case 'promotions':
+    case 'promo':
+    case 'marketing':
+      return 'promotional';
+    case 'announcement':
+    case 'general':
+    default:
+      return 'announcement';
+  }
+}
+
+function shouldSendUserNotification(userData, { typeKey, channel = 'push', mandatory = false, ignoreQuietHours = false }) {
+  const prefs = resolveNotificationPrefs(userData);
+  if (mandatory || typeKey === '__mandatory__') {
+    return {
+      allowed: true,
+      sound: prefs.sound !== false,
+      preview: true,
+      mandatory: true,
+    };
+  }
+  if (!prefs.masterEnabled) return { allowed: false };
+  if (channel === 'push' && !prefs.push) return { allowed: false };
+  if (channel === 'email' && !prefs.email) return { allowed: false };
+  if (typeKey && prefs[typeKey] === false) return { allowed: false };
+  if (channel === 'push' && !ignoreQuietHours && isWithinQuietHours(prefs)) {
+    return { allowed: false };
+  }
+  return {
+    allowed: true,
+    sound: prefs.sound !== false,
+    preview: prefs.preview !== false,
+    mandatory: false,
+  };
+}
+
+/**
+ * Dispatches FCM pushes to multiple users while individually honoring each user's
+ * notificationPrefs (types, masterEnabled, push channel, quiet hours, sound, and preview hiding).
+ */
+async function dispatchFilteredUserPushes(userDataList, basePayload, options) {
+  const buckets = {
+    fullSound: [],
+    fullSilent: [],
+    maskedSound: [],
+    maskedSilent: [],
+  };
+
+  for (const userData of userDataList) {
+    if (!userData || !Array.isArray(userData.fcmTokens) || userData.fcmTokens.length === 0) {
+      continue;
+    }
+    const decision = shouldSendUserNotification(userData, {
+      ...options,
+      channel: 'push',
+    });
+    if (!decision.allowed) continue;
+
+    if (decision.preview) {
+      if (decision.sound) buckets.fullSound.push(...userData.fcmTokens);
+      else buckets.fullSilent.push(...userData.fcmTokens);
+    } else {
+      if (decision.sound) buckets.maskedSound.push(...userData.fcmTokens);
+      else buckets.maskedSilent.push(...userData.fcmTokens);
+    }
+  }
+
+  let totalSuccess = 0;
+  let totalFailure = 0;
+  const hiddenBody = 'Preview hidden — open ReSellBD to view details.';
+
+  const sendBucket = async (tokens, usePreview, useSound) => {
+    if (tokens.length === 0) return;
+    const res = await sendPushToTokens(tokens, {
+      notification: basePayload.notification
+        ? {
+            title: basePayload.notification.title,
+            body: usePreview ? basePayload.notification.body : hiddenBody,
+          }
+        : undefined,
+      sound: useSound ? 'default' : undefined,
+      data: basePayload.data,
+    });
+    totalSuccess += res.successCount || 0;
+    totalFailure += res.failureCount || 0;
+  };
+
+  await sendBucket(buckets.fullSound, true, true);
+  await sendBucket(buckets.fullSilent, true, false);
+  await sendBucket(buckets.maskedSound, false, true);
+  await sendBucket(buckets.maskedSilent, false, false);
+
+  return { successCount: totalSuccess, failureCount: totalFailure };
 }
 
 // =========================================================================
@@ -194,36 +390,30 @@ exports.sendNewOrderNotification = onDocumentCreated(
       .where('role', 'in', ['admin', 'super_admin'])
       .get();
 
-    const tokens = [];
+    const recipients = [];
     usersSnap.forEach((docSnap) => {
-      const userData = docSnap.data();
-      const notifPref = userData.notificationPreferences || {};
-      const orderAllowed = notifPref.orderUpdates !== false && notifPref.newOrder !== false;
-      if (
-        orderAllowed &&
-        !isWithinQuietHours(notifPref) &&
-        Array.isArray(userData.fcmTokens) &&
-        userData.fcmTokens.length > 0
-      ) {
-        tokens.push(...userData.fcmTokens);
-      }
+      recipients.push(docSnap.data());
     });
 
-    if (tokens.length === 0) return null;
-
     try {
-      const response = await sendPushToTokens(tokens, {
-        notification: {
-          title: 'New Order Received',
-          body: `Order #${orderNumber} - ৳${amount} from ${resellerName}`,
+      const response = await dispatchFilteredUserPushes(
+        recipients,
+        {
+          notification: {
+            title: 'New Order Received',
+            body: `Order #${orderNumber} - ৳${amount} from ${resellerName}`,
+          },
+          data: {
+            type: 'new_order',
+            orderId: event.params.orderId,
+            orderNumber: String(orderNumber),
+          },
         },
-        data: {
-          type: 'new_order',
-          orderId: event.params.orderId,
-          orderNumber: String(orderNumber),
-        },
-      });
-      console.log(`Successfully sent ${response.successCount} new order push notifications.`);
+        { typeKey: 'newOrder' }
+      );
+      if (response.successCount > 0) {
+        console.log(`Successfully sent ${response.successCount} new order push notifications.`);
+      }
     } catch (error) {
       console.error('Error sending new order push notification:', error);
     }
@@ -253,31 +443,28 @@ exports.sendOrderStatusNotification = onDocumentUpdated(
     if (!userDoc.exists) return null;
 
     const userData = userDoc.data();
-    const notifPref = userData.notificationPreferences || {};
-    const orderAllowed = notifPref.orderUpdates !== false && notifPref.orderStatus !== false;
-    if (!orderAllowed || !Array.isArray(userData.fcmTokens) || userData.fcmTokens.length === 0) {
-      return null;
-    }
-
-    if (isWithinQuietHours(notifPref)) return null;
-
     const orderNumber = after.orderNumber || event.params.orderId;
     const status = after.status || 'Updated';
 
     try {
-      const response = await sendPushToTokens(userData.fcmTokens, {
-        notification: {
-          title: 'Order Status Updated',
-          body: `Your order #${orderNumber} is now ${status}`,
+      const response = await dispatchFilteredUserPushes(
+        [userData],
+        {
+          notification: {
+            title: 'Order Status Updated',
+            body: `Your order #${orderNumber} is now ${status}`,
+          },
+          data: {
+            type: 'order_status',
+            orderId: event.params.orderId,
+            status: String(status),
+          },
         },
-        sound: notifPref.sound !== false ? 'default' : undefined,
-        data: {
-          type: 'order_status',
-          orderId: event.params.orderId,
-          status: String(status),
-        },
-      });
-      console.log(`Sent order status notification to reseller ${resellerId}:`, response.successCount);
+        { typeKey: 'orderStatus' }
+      );
+      if (response.successCount > 0) {
+        console.log(`Sent order status notification to reseller ${resellerId}:`, response.successCount);
+      }
     } catch (error) {
       console.error('Error sending order status notification:', error);
     }
@@ -302,37 +489,36 @@ exports.sendCommissionPayoutNotification = onDocumentCreated(
     if (!userDoc.exists) return null;
 
     const userData = userDoc.data();
-    const notifPref = userData.notificationPreferences || {};
-    if (!Array.isArray(userData.fcmTokens) || userData.fcmTokens.length === 0) return null;
-    if (isWithinQuietHours(notifPref)) return null;
 
     let title = 'Wallet Update';
     let body = `৳${tx.amount || 0} wallet update recorded.`;
-    let sendNotif = true;
+    let typeKey = 'wallet';
+    let payloadType = 'wallet';
 
     if (tx.type === 'commission' || tx.type === 'credit') {
-      if (notifPref.commissionCredited === false || notifPref.commission === false) sendNotif = false;
+      typeKey = 'commission';
+      payloadType = 'commission';
       title = 'Commission Credited';
       body = `৳${tx.amount || 0} added to your wallet!`;
     } else if (tx.type === 'withdrawal' || tx.type === 'payout') {
-      if (notifPref.payoutUpdates === false || notifPref.payout === false) sendNotif = false;
+      typeKey = 'withdrawal';
+      payloadType = 'withdrawal';
       title = 'Withdrawal Update';
       body = `Your withdrawal request of ৳${tx.amount || 0} is ${tx.status || 'processed'}`;
-    } else {
-      if (notifPref.walletActivity === false) sendNotif = false;
     }
 
-    if (!sendNotif) return null;
-
     try {
-      await sendPushToTokens(userData.fcmTokens, {
-        notification: { title, body },
-        sound: notifPref.sound !== false ? 'default' : undefined,
-        data: {
-          type: 'payout',
-          txId: event.params.txId,
+      await dispatchFilteredUserPushes(
+        [userData],
+        {
+          notification: { title, body },
+          data: {
+            type: payloadType,
+            txId: event.params.txId,
+          },
         },
-      });
+        { typeKey }
+      );
     } catch (err) {
       console.error('Error sending commission/payout push:', err);
     }
@@ -352,32 +538,52 @@ exports.sendImportantNoticeNotification = onDocumentCreated(
     const notice = snap.data();
     if (!notice) return null;
 
+    const typeKey = mapNoticeTypeToPrefKey(notice.type, notice.metadata, notice.priority);
+    const isMandatory = typeKey === '__mandatory__';
     const title = notice.title || 'Important Notice';
     const body = notice.message || notice.content || notice.preview || 'New announcement published.';
 
     const db = getDb();
     const usersSnap = await db.collection('users').get();
-    const tokens = [];
+    const recipients = [];
 
     usersSnap.forEach((docSnap) => {
-      const userData = docSnap.data();
-      const notifPref = userData.notificationPreferences || {};
-      const noticeAllowed = notifPref.importantNotices !== false && notifPref.importantNotice !== false;
-      if (noticeAllowed && Array.isArray(userData.fcmTokens) && userData.fcmTokens.length > 0) {
-        tokens.push(...userData.fcmTokens);
+      const userData = docSnap.data() || {};
+      const uid = docSnap.id;
+      const role = String(userData.role || '').toLowerCase();
+      const isSuperAdmin = role === 'super_admin';
+      const isAdmin = role === 'admin' || isSuperAdmin;
+
+      if (notice.metadata && notice.metadata.targetRole === 'super_admin' && !isSuperAdmin) {
+        return;
+      }
+
+      const isTargetReseller = notice.targetResellerId === uid;
+      const isAudienceAll = notice.targetAudience === 'all' || !notice.targetAudience;
+      const isAudienceAdmin = notice.targetAudience === 'admin' && isAdmin;
+      const isAudienceReseller =
+        notice.targetAudience === 'reseller' &&
+        (!notice.targetResellerId || isTargetReseller);
+
+      if (isAudienceAll || isAudienceAdmin || isAudienceReseller || isTargetReseller) {
+        recipients.push(userData);
       }
     });
 
-    if (tokens.length === 0) return null;
+    if (recipients.length === 0) return null;
 
     try {
-      await sendPushToTokens(tokens, {
-        notification: { title, body },
-        data: {
-          type: 'important_notice',
-          noticeId: event.params.noticeId,
+      await dispatchFilteredUserPushes(
+        recipients,
+        {
+          notification: { title, body },
+          data: {
+            type: String(notice.type || 'important_notice'),
+            noticeId: event.params.noticeId,
+          },
         },
-      });
+        { typeKey, mandatory: isMandatory, ignoreQuietHours: isMandatory }
+      );
     } catch (err) {
       console.error('Error sending notice push notification:', err);
     }
@@ -399,38 +605,33 @@ exports.sendAppUpdateNotification = onDocumentCreated(
 
     const versionNum = versionData.version || '1.0.0';
     const releaseTitle = versionData.title || versionData.changelog || 'New Features & Bug Fixes';
+    const isMandatory = versionData.isMandatory === true;
 
     const db = getDb();
     const usersSnap = await db.collection('users').get();
-    const tokens = [];
+    const recipients = [];
 
     usersSnap.forEach((docSnap) => {
-      const userData = docSnap.data();
-      const notifPref = userData.notificationPreferences || {};
-      const appUpdateAllowed = notifPref.appUpdates !== false && notifPref.appUpdate !== false;
-      if (
-        appUpdateAllowed &&
-        !isWithinQuietHours(notifPref) &&
-        Array.isArray(userData.fcmTokens) &&
-        userData.fcmTokens.length > 0
-      ) {
-        tokens.push(...userData.fcmTokens);
-      }
+      recipients.push(docSnap.data());
     });
 
-    if (tokens.length === 0) return null;
+    if (recipients.length === 0) return null;
 
     try {
-      await sendPushToTokens(tokens, {
-        notification: {
-          title: 'App Update Available',
-          body: `Version ${versionNum} is now available - ${releaseTitle}`,
+      await dispatchFilteredUserPushes(
+        recipients,
+        {
+          notification: {
+            title: 'App Update Available',
+            body: `Version ${versionNum} is now available - ${releaseTitle}`,
+          },
+          data: {
+            type: 'app_update',
+            version: String(versionNum),
+          },
         },
-        data: {
-          type: 'app_update',
-          version: String(versionNum),
-        },
-      });
+        { typeKey: 'appUpdate', mandatory: isMandatory, ignoreQuietHours: isMandatory }
+      );
     } catch (err) {
       console.error('Error sending app update push notification:', err);
     }
@@ -456,12 +657,15 @@ exports.sendTestPushNotification = onCall({ region: REGION, cors: true }, async 
     return { success: false, reason: 'no_tokens', message: 'No registered push devices found.' };
   }
 
+  const prefs = resolveNotificationPrefs(userData);
+  const title = request.data?.title || 'ReSellBD Test Alert';
+  const rawBody = request.data?.body || 'Push notifications are successfully configured!';
+  const body = prefs.preview ? rawBody : 'Preview hidden — open ReSellBD to view details.';
+
   try {
     const res = await sendPushToTokens(tokens, {
-      notification: {
-        title: request.data?.title || 'ReSellBD Test Alert',
-        body: request.data?.body || 'Push notifications are successfully configured!',
-      },
+      notification: { title, body },
+      sound: prefs.sound ? 'default' : undefined,
       data: {
         type: 'test_notification',
         timestamp: String(Date.now()),
