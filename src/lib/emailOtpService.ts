@@ -6,6 +6,7 @@ export interface SendOtpResponse {
   message: string;
   email?: string;
   emailSent?: boolean;
+  devOtp?: string;
   expiresInSeconds?: number;
   cooldownSeconds?: number;
 }
