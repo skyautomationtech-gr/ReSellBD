@@ -60,7 +60,6 @@ export const OtpVerificationInput: React.FC<OtpVerificationInputProps> = ({
   const [isShaking, setIsShaking] = useState(false);
   const [isEditingEmail, setIsEditingEmail] = useState(false);
   const [showSuccessFlash, setShowSuccessFlash] = useState(false);
-  const [devOtpCode, setDevOtpCode] = useState<string>('');
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
   const emailInputRef = useRef<HTMLInputElement | null>(null);
@@ -151,11 +150,6 @@ export const OtpVerificationInput: React.FC<OtpVerificationInputProps> = ({
       setHasWrongAttempt(false);
       setIsLocked(false);
       setDigits(['', '', '', '', '', '']);
-      if (response.devOtp) {
-        setDevOtpCode(response.devOtp);
-      } else {
-        setDevOtpCode('');
-      }
 
       setTimeout(() => {
         const firstBox = inputRefs.current[0];
@@ -599,21 +593,7 @@ export const OtpVerificationInput: React.FC<OtpVerificationInputProps> = ({
                 </p>
               </div>
 
-              {/* Sandbox Code Helper Banner if SMTP port is blocked */}
-              {devOtpCode && (
-                <div
-                  onClick={() => {
-                    const chars = devOtpCode.split('');
-                    setDigits(chars);
-                    triggerVerifyOtp(devOtpCode);
-                  }}
-                  className="p-2.5 rounded-xl bg-teal-500/20 border border-teal-500/40 text-teal-200 text-[12px] font-mono cursor-pointer flex items-center justify-between hover:bg-teal-500/30 transition-all select-none"
-                  title="Click to auto-fill code"
-                >
-                  <span className="truncate">💡 [Sandbox Code]: <strong>{devOtpCode}</strong></span>
-                  <span className="text-[11px] underline font-sans shrink-0 font-bold ml-2">Auto-fill</span>
-                </div>
-              )}
+
 
               {/* 6 Separate Digit Boxes */}
               <motion.div

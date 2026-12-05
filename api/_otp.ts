@@ -540,12 +540,11 @@ export async function handleSendOtpRequest(req: Request, res: Response, scope: O
     success: true,
     email,
     emailSent: true,
-    devOtp: otpCode,
     expiresInSeconds: Math.round(ttlMs / 1000),
     cooldownSeconds: Math.round(COOLDOWN_MS / 1000),
     otpToken,
     attemptToken,
-    message: 'Verification code generated successfully.',
+    message: 'Verification code sent to your email.',
   });
 }
 
