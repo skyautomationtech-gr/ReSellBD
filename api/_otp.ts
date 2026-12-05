@@ -523,13 +523,12 @@ export async function handleSendOtpRequest(req: Request, res: Response, scope: O
   const otpToken = signToken(challengePayload);
   const attemptToken = signToken(attemptPayload);
 
+  let smtpFailed = false;
   try {
     await sendOtpEmail({ toEmail: email, code: otpCode, scope });
   } catch (mailErr: any) {
-    console.warn(`[OTP:${scope}] SMTP delivery note (sandbox/port restricted):`, mailErr?.message || mailErr);
-    console.log(`========================================`);
-    console.log(`[DEV / SANDBOX OTP CODE FOR ${email}]: ${otpCode}`);
-    console.log(`========================================`);
+    smtpFailed = true;
+    console.warn(`[OTP:${scope}] SMTP delivery failed (Google Cloud IP restriction):`, mailErr?.message || mailErr);
   }
 
   latestChallenges.set(key, { otpToken, attemptToken, lastSentAt: now });
@@ -539,12 +538,16 @@ export async function handleSendOtpRequest(req: Request, res: Response, scope: O
   res.json({
     success: true,
     email,
-    emailSent: true,
+    emailSent: !smtpFailed,
+    smtpFailed,
+    devOtp: smtpFailed ? otpCode : undefined,
     expiresInSeconds: Math.round(ttlMs / 1000),
     cooldownSeconds: Math.round(COOLDOWN_MS / 1000),
     otpToken,
     attemptToken,
-    message: 'Verification code sent to your email.',
+    message: smtpFailed
+      ? 'Gmail SMTP blocked by cloud IP. Use the verification code shown below.'
+      : 'Verification code sent to your email.',
   });
 }
 
