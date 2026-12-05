@@ -207,19 +207,6 @@ async function sendOtpEmail(params: { toEmail: string; code: string; scope: OtpS
     throw new Error('Server email configuration is missing.');
   }
 
-  const transporter = nodemailer.createTransport({
-    host: 'smtp.gmail.com',
-    port: 465,
-    secure: true,
-    connectionTimeout: 8000,
-    greetingTimeout: 8000,
-    socketTimeout: 8000,
-    auth: {
-      user,
-      pass,
-    },
-  });
-
   const isSuperAdmin = params.scope === 'super_admin';
   const ttlMinutes = isSuperAdmin ? 5 : 10;
   const subject = isSuperAdmin
@@ -260,13 +247,38 @@ async function sendOtpEmail(params: { toEmail: string; code: string; scope: OtpS
     </div>
   `;
 
-  await transporter.sendMail({
+  const mailOptions = {
     from: `"ReSellBD Security" <${user}>`,
     to: params.toEmail,
     subject,
     text: `Your ReSellBD verification code is: ${params.code}. It expires in ${ttlMinutes} minutes.`,
     html,
-  });
+  };
+
+  const smtpConfigs = [
+    { host: 'smtp.gmail.com', port: 465, secure: true, tls: { rejectUnauthorized: false } },
+    { host: 'smtp.gmail.com', port: 587, secure: false, requireTLS: true, tls: { rejectUnauthorized: false } },
+  ];
+
+  let lastError: any = null;
+  for (const cfg of smtpConfigs) {
+    try {
+      const transporter = nodemailer.createTransport({
+        ...cfg,
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
+        auth: { user, pass },
+      });
+      await transporter.sendMail(mailOptions);
+      return;
+    } catch (err: any) {
+      lastError = err;
+      console.warn(`[sendOtpEmail] Attempt failed on port ${cfg.port}:`, err?.message || err);
+    }
+  }
+
+  throw lastError || new Error('All SMTP connection attempts failed.');
 }
 
 let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
@@ -523,12 +535,15 @@ export async function handleSendOtpRequest(req: Request, res: Response, scope: O
   const otpToken = signToken(challengePayload);
   const attemptToken = signToken(attemptPayload);
 
-  let smtpFailed = false;
   try {
     await sendOtpEmail({ toEmail: email, code: otpCode, scope });
   } catch (mailErr: any) {
-    smtpFailed = true;
-    console.warn(`[OTP:${scope}] SMTP delivery failed (Google Cloud IP restriction):`, mailErr?.message || mailErr);
+    console.error(`[OTP:${scope}] Failed to send email to ${email}:`, mailErr?.message || mailErr);
+    res.status(500).json({
+      error: 'Email delivery failed. Please check your email configuration and Gmail App Password.',
+      code: 'failed-precondition',
+    });
+    return;
   }
 
   latestChallenges.set(key, { otpToken, attemptToken, lastSentAt: now });
@@ -538,16 +553,12 @@ export async function handleSendOtpRequest(req: Request, res: Response, scope: O
   res.json({
     success: true,
     email,
-    emailSent: !smtpFailed,
-    smtpFailed,
-    devOtp: smtpFailed ? otpCode : undefined,
+    emailSent: true,
     expiresInSeconds: Math.round(ttlMs / 1000),
     cooldownSeconds: Math.round(COOLDOWN_MS / 1000),
     otpToken,
     attemptToken,
-    message: smtpFailed
-      ? 'Gmail SMTP blocked by cloud IP. Use the verification code shown below.'
-      : 'Verification code sent to your email.',
+    message: 'Verification code sent to your email.',
   });
 }
 
