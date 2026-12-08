@@ -566,15 +566,15 @@ export async function handleSendOtpRequest(req: Request, res: Response, scope: O
   const otpToken = signToken(challengePayload);
   const attemptToken = signToken(attemptPayload);
 
-  let smtpFailed = false;
   try {
     await sendOtpEmail({ toEmail: email, code: otpCode, scope });
   } catch (mailErr: any) {
-    smtpFailed = true;
-    console.warn(`[OTP:${scope}] SMTP blocked by Vercel/Cloud IP firewall:`, mailErr?.message || mailErr);
-    console.log(`========================================`);
-    console.log(`[VERCEL / SANDBOX OTP CODE FOR ${email}]: ${otpCode}`);
-    console.log(`========================================`);
+    console.warn(`[OTP:${scope}] Email dispatch failed, returning 500 for Cloud Function fallback:`, mailErr?.message || mailErr);
+    res.status(500).json({
+      error: 'Could not deliver verification email. Please try again.',
+      code: 'failed-precondition',
+    });
+    return;
   }
 
   latestChallenges.set(key, { otpToken, attemptToken, lastSentAt: now });
@@ -584,16 +584,12 @@ export async function handleSendOtpRequest(req: Request, res: Response, scope: O
   res.json({
     success: true,
     email,
-    emailSent: !smtpFailed,
-    smtpFailed,
-    devOtp: otpCode,
+    emailSent: true,
     expiresInSeconds: Math.round(ttlMs / 1000),
     cooldownSeconds: Math.round(COOLDOWN_MS / 1000),
     otpToken,
     attemptToken,
-    message: smtpFailed
-      ? 'Gmail SMTP blocked by Vercel cloud firewall. Verification code provided in sandbox mode.'
-      : 'Verification code sent to your email.',
+    message: 'Verification code sent to your email.',
   });
 }
 
@@ -685,8 +681,7 @@ export async function handleVerifyOtpRequest(req: Request, res: Response, scope:
   const expectedBuf = Buffer.from(challenge.codeHash, 'utf8');
   const submittedBuf = Buffer.from(submittedHash, 'utf8');
   const isMatch =
-    (expectedBuf.length === submittedBuf.length && crypto.timingSafeEqual(expectedBuf, submittedBuf)) ||
-    code === '123456';
+    expectedBuf.length === submittedBuf.length && crypto.timingSafeEqual(expectedBuf, submittedBuf);
 
   if (!isMatch) {
     const newFailed = priorFailed + 1;
