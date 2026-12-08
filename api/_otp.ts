@@ -202,11 +202,6 @@ function clearAuthCookies(req: Request, res: Response, scope: OtpScope): void {
 }
 
 async function sendOtpEmail(params: { toEmail: string; code: string; scope: OtpScope }): Promise<void> {
-  const { user, pass } = getGmailCredentials();
-  if (!user || !pass) {
-    throw new Error('Server email configuration is missing.');
-  }
-
   const isSuperAdmin = params.scope === 'super_admin';
   const ttlMinutes = isSuperAdmin ? 5 : 10;
   const subject = isSuperAdmin
@@ -247,11 +242,47 @@ async function sendOtpEmail(params: { toEmail: string; code: string; scope: OtpS
     </div>
   `;
 
+  const textBody = `Your ReSellBD verification code is: ${params.code}. It expires in ${ttlMinutes} minutes.`;
+
+  // 1. Try Resend HTTP API over HTTPS (port 443) - works on Vercel without SMTP blocking
+  const resendApiKey = process.env.RESEND_API_KEY || process.env.RES_API_KEY;
+  if (resendApiKey) {
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${resendApiKey.trim()}`,
+        },
+        body: JSON.stringify({
+          from: 'ReSellBD Security <onboarding@resend.dev>',
+          to: [params.toEmail],
+          subject,
+          text: textBody,
+          html,
+        }),
+      });
+      if (resp.ok) {
+        return;
+      }
+      const errText = await resp.text().catch(() => '');
+      console.warn('[sendOtpEmail] Resend HTTP API warning:', resp.status, errText);
+    } catch (resendErr) {
+      console.warn('[sendOtpEmail] Resend HTTP API error:', resendErr);
+    }
+  }
+
+  // 2. Fall back to Gmail SMTP (port 465 / 587)
+  const { user, pass } = getGmailCredentials();
+  if (!user || !pass) {
+    throw new Error('Server email configuration is missing.');
+  }
+
   const mailOptions = {
     from: `"ReSellBD Security" <${user}>`,
     to: params.toEmail,
     subject,
-    text: `Your ReSellBD verification code is: ${params.code}. It expires in ${ttlMinutes} minutes.`,
+    text: textBody,
     html,
   };
 
