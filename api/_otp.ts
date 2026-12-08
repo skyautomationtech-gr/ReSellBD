@@ -244,6 +244,28 @@ async function sendOtpEmail(params: { toEmail: string; code: string; scope: OtpS
 
   const textBody = `Your ReSellBD verification code is: ${params.code}. It expires in ${ttlMinutes} minutes.`;
 
+  // 0. Try Google Apps Script Web App URL if configured (allows Google App Password via HTTPS on Vercel)
+  const appsScriptUrl = process.env.GMAIL_APPS_SCRIPT_URL || process.env.EMAIL_WEBHOOK_URL;
+  if (appsScriptUrl) {
+    try {
+      const resp = await fetch(appsScriptUrl.trim(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: params.toEmail,
+          subject,
+          html,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.success) {
+        return;
+      }
+    } catch (scriptErr) {
+      console.warn('[sendOtpEmail] Apps Script webhook error:', scriptErr);
+    }
+  }
+
   // 1. Try Resend HTTP API over HTTPS (port 443) - works on Vercel without SMTP blocking
   const resendApiKey = process.env.RESEND_API_KEY || process.env.RES_API_KEY;
   if (resendApiKey) {
