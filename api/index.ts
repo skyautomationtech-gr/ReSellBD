@@ -11,6 +11,7 @@ import {
   isValidAdminPassword,
   ALLOWED_ADMIN_PERMISSIONS,
   SOLE_SUPER_ADMIN_EMAIL_CONST,
+  getEmailConfigDiagnostics,
 } from './_otp.js';
 import { handleResellerStatusEmailRequest } from './_resellerEmail.js';
 
@@ -78,6 +79,7 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     environment: 'vercel-serverless',
     hasGeminiKey: !!process.env.GEMINI_API_KEY,
+    emailConfig: getEmailConfigDiagnostics(),
     timestamp: new Date().toISOString(),
   });
 });

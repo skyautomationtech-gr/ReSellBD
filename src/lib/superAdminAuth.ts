@@ -159,6 +159,7 @@ export async function startSuperAdminLoginCall(email?: string): Promise<StartSup
       const apiErr: any = new Error(data?.error || 'Could not send Super Admin verification email.');
       apiErr.code = data?.code || (response.status === 401 ? 'unauthenticated' : 'internal');
       apiErr.isLocked = !!data?.isLocked;
+      apiErr.deliveryReason = data?.deliveryReason;
       throw apiErr;
     }
   } catch (apiErr: any) {
@@ -184,6 +185,7 @@ export async function startSuperAdminLoginCall(email?: string): Promise<StartSup
       const customErr: any = new Error(formatted.message);
       customErr.isLocked = formatted.isLocked;
       customErr.code = formatted.code;
+      customErr.deliveryReason = apiErr.deliveryReason;
       throw customErr;
     }
     shouldTryCloudFunctionFallback = true;

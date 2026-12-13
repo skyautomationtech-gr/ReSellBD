@@ -41,6 +41,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
   const [isLocked, setIsLocked] = useState(false);
   const [lockoutRemaining, setLockoutRemaining] = useState(0);
   const [hasInitiated, setHasInitiated] = useState(false);
+  const [emailDispatched, setEmailDispatched] = useState(false);
   const [isShaking, setIsShaking] = useState(false);
 
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
@@ -109,6 +110,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
 
     try {
       const res = await startSuperAdminLoginCall(user.email);
+      setEmailDispatched(true);
       setCooldown(res.cooldownSeconds || SUPER_ADMIN_OTP_RESEND_COOLDOWN_SECONDS);
       setExpiresIn(res.expiresInSeconds || SUPER_ADMIN_OTP_EXPIRY_SECONDS);
       setAttemptsLeft(SUPER_ADMIN_OTP_MAX_ATTEMPTS);
@@ -123,20 +125,23 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
       // Check if this is a 60s resend cooldown message
       const cooldownMatch = msg.match(/wait (\d+) second/i);
       if (cooldownMatch && cooldownMatch[1]) {
+        setEmailDispatched(true);
         setCooldown(parseInt(cooldownMatch[1], 10));
         return;
       }
 
       if (msg.toLowerCase().includes('wait')) {
+        setEmailDispatched(true);
         setCooldown(60);
         return;
       }
 
+      setEmailDispatched(false);
       const formatted = formatOtpErrorMessage(err);
       if (formatted.isLocked || msg.includes('locked') || msg.includes('15 minutes')) {
         handleLockoutTrigger();
       } else {
-        setErrorMessage(formatted.message);
+        setErrorMessage(err?.deliveryReason ? msg : formatted.message);
       }
     } finally {
       setIsSending(false);
@@ -318,10 +323,15 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
         {/* Compact Info Row: Masked Email + Spam/Junk Reminder */}
         <div className="flex items-center justify-between text-[11px] flex-wrap gap-1 px-1">
           <span className="font-semibold text-slate-200">
-            Code sent to <span className="font-mono text-[#3DD055] font-bold">{maskedEmail}</span>
+            {isSending
+              ? 'Sending code to '
+              : emailDispatched
+              ? 'Code sent to '
+              : 'Target email '}
+            <span className="font-mono text-[#3DD055] font-bold">{maskedEmail}</span>
           </span>
           <span className="text-amber-300 font-medium">
-            Check Spam/Junk if you don't see it
+            {emailDispatched ? "Check Spam/Junk if you don't see it" : isSending ? 'Sending...' : 'Not sent yet'}
           </span>
         </div>
 

@@ -669,22 +669,41 @@ export async function handleResellerStatusEmailRequest(req: Request, res: Respon
       return;
     }
 
-    const transporter = nodemailer.createTransport({
-      host: 'smtp.gmail.com',
-      port: 465,
-      secure: true,
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 15000,
-      auth: { user, pass },
-    });
+    const smtpConfigs = [
+      { host: 'smtp.gmail.com', port: 465, secure: true, tls: { rejectUnauthorized: false } },
+      { host: 'smtp.gmail.com', port: 587, secure: false, requireTLS: true, tls: { rejectUnauthorized: false } },
+    ];
 
-    await transporter.sendMail({
-      from: `"ReSellBD" <${user}>`,
-      to: targetEmail,
-      subject: emailPayload.subject,
-      html: emailPayload.html,
-    });
+    let sendErr: any = null;
+    let delivered = false;
+    for (const cfg of smtpConfigs) {
+      try {
+        const transporter = nodemailer.createTransport({
+          ...cfg,
+          connectionTimeout: 4500,
+          greetingTimeout: 4500,
+          socketTimeout: 7000,
+          auth: { user, pass },
+        });
+        await transporter.sendMail({
+          from: `"ReSellBD" <${user}>`,
+          to: targetEmail,
+          subject: emailPayload.subject,
+          html: emailPayload.html,
+        });
+        delivered = true;
+        break;
+      } catch (err: any) {
+        sendErr = err;
+        const msg = String(err?.message || err);
+        if (err?.code === 'EAUTH' || msg.includes('535') || msg.includes('BadCredentials')) {
+          break;
+        }
+      }
+    }
+    if (!delivered) {
+      throw sendErr || new Error('Could not deliver status email via Gmail SMTP.');
+    }
 
     const nextRecord = {
       status: afterStatus,

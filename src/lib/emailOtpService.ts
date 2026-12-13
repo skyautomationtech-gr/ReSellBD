@@ -6,8 +6,6 @@ export interface SendOtpResponse {
   message: string;
   email?: string;
   emailSent?: boolean;
-  smtpFailed?: boolean;
-  devOtp?: string;
   expiresInSeconds?: number;
   cooldownSeconds?: number;
 }
@@ -107,10 +105,39 @@ export function formatOtpErrorMessage(err: any): FormattedOtpError {
     };
   }
 
-  // 5. Server configuration missing
-  if (rawCode.includes('failed-precondition') && (rawMsg.includes('configuration') || rawMsg.includes('missing') || rawMsg.includes('delivery'))) {
+  // 5. Server email configuration / delivery diagnostics
+  const deliveryReason = String(err?.deliveryReason || '').toLowerCase();
+  if (deliveryReason === 'missing_credentials') {
     return {
-      message: 'ইমেইল বা OTP সার্ভার কনফিগারেশন সম্পূর্ণ নয়। অনুগ্রহ করে অ্যাডমিনের সাথে যোগাযোগ করুন। (Server email configuration is missing.)',
+      message: 'সার্ভারে GMAIL_APP_PASSWORD সেট করা নেই। Vercel Settings > Environment Variables এ GMAIL_USER এবং ১৬ অক্ষরের Google App Password যোগ করে Redeploy করুন। (GMAIL_APP_PASSWORD is missing on Vercel server.)',
+      isWrongCode: false,
+      code: 'failed-precondition',
+    };
+  }
+  if (deliveryReason === 'gmail_auth_failed' || rawMsg.includes('535') || rawMsg.includes('invalid login')) {
+    return {
+      message: 'Gmail App Password ভুল বা বাতিল হয়েছে (535 Invalid login)। Google Account থেকে নতুন ১৬ অক্ষরের App Password তৈরি করে Vercel Environment Variables-এ GMAIL_APP_PASSWORD আপডেট ও Redeploy করুন।',
+      isWrongCode: false,
+      code: 'failed-precondition',
+    };
+  }
+  if (deliveryReason === 'apps_script_failed') {
+    return {
+      message: 'Google Apps Script ইমেইল অনুমোদন পায়নি বা সঠিকভাবে Deploy হয়নি (Who has access: Anyone এবং GmailApp Authorize করে নতুন Web App URL সেট করুন)।',
+      isWrongCode: false,
+      code: 'failed-precondition',
+    };
+  }
+  if (deliveryReason === 'smtp_timeout') {
+    return {
+      message: 'সার্ভার থেকে Gmail SMTP সংযোগ টাইমআউট হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন অথবা Apps Script / Gmail App Password যাচাই করুন। (Gmail SMTP connection timed out.)',
+      isWrongCode: false,
+      code: 'failed-precondition',
+    };
+  }
+  if (rawCode.includes('failed-precondition') && (rawMsg.includes('configuration') || rawMsg.includes('missing') || rawMsg.includes('delivery') || rawMsg.includes('apps script') || rawMsg.includes('gmail'))) {
+    return {
+      message: 'ইমেইল সার্ভার কনফিগারেশন বা ডেলিভারি সমস্যা হয়েছে। Vercel Environment Variables এ GMAIL_USER ও GMAIL_APP_PASSWORD যাচাই করে Redeploy করুন। (Email delivery failed.)',
       isWrongCode: false,
       code: 'failed-precondition',
     };
@@ -301,6 +328,7 @@ export async function sendEmailOtpCall(email: string): Promise<SendOtpResponse> 
       const apiErr: any = new Error(data?.error || 'Could not send verification email.');
       apiErr.code = data?.code || (response.status === 429 ? 'resource-exhausted' : response.status === 401 ? 'unauthenticated' : 'internal');
       apiErr.isLocked = !!data?.isLocked;
+      apiErr.deliveryReason = data?.deliveryReason;
       throw apiErr;
     }
   } catch (apiErr: any) {
@@ -309,6 +337,7 @@ export async function sendEmailOtpCall(email: string): Promise<SendOtpResponse> 
       const errOut: any = new Error(formatted.message);
       errOut.code = formatted.code;
       errOut.isLocked = formatted.isLocked;
+      errOut.deliveryReason = apiErr.deliveryReason;
       throw errOut;
     }
     shouldTryCloudFunctionFallback = true;

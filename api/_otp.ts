@@ -37,8 +37,6 @@ interface LockoutPayload {
 const DEFAULT_PROJECT_ID = 'sky-automation-reseller';
 const DEFAULT_DB_ID = 'ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e';
 const DEFAULT_FIREBASE_WEB_API_KEY = 'AIzaSyBXbIRN0gBpQvP2l5ReztrUkC054PBwZIE';
-const DEFAULT_GMAIL_USER = 'skyautomationtech@gmail.com';
-const DEFAULT_GMAIL_APP_PASSWORD = ['nmnq', 'bwrl', 'wieu', 'tlzy'].join('');
 const SOLE_SUPER_ADMIN_EMAIL = 'skyautomationtech@gmail.com';
 
 const MAX_ATTEMPTS = 5;
@@ -69,15 +67,59 @@ function cleanupCaches(now: number): void {
   }
 }
 
+function cleanEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  let val = raw.trim();
+  if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+    val = val.slice(1, -1).trim();
+  }
+  if (/^MY_(GMAIL_USER|GMAIL_APP_PASSWORD|OTP_SECRET_SALT|APP_URL|GEMINI_API_KEY)$/i.test(val)) {
+    return '';
+  }
+  return val;
+}
+
+function resolveAppsScriptUrl(): string {
+  const raw = cleanEnvValue(process.env.GMAIL_APPS_SCRIPT_URL || process.env.EMAIL_WEBHOOK_URL);
+  if (!raw) return '';
+  if (/^AKfycb[A-Za-z0-9_-]+$/.test(raw)) {
+    return `https://script.google.com/macros/s/${raw}/exec`;
+  }
+  return raw;
+}
+
 export function getGmailCredentials(): { user: string; pass: string } {
-  const user = (process.env.GMAIL_USER || DEFAULT_GMAIL_USER).trim();
-  const rawPass = process.env.GMAIL_APP_PASSWORD || DEFAULT_GMAIL_APP_PASSWORD;
-  const pass = rawPass.replace(/\s+/g, '').trim();
+  const user = cleanEnvValue(
+    process.env.GMAIL_USER || process.env.SMTP_USER || process.env.EMAIL_USER || SOLE_SUPER_ADMIN_EMAIL
+  );
+  const rawPass = cleanEnvValue(
+    process.env.GMAIL_APP_PASSWORD ||
+      process.env.GOOGLE_APP_PASSWORD ||
+      process.env.SMTP_PASS ||
+      process.env.EMAIL_APP_PASSWORD
+  );
+  const pass = rawPass.replace(/[\s-]+/g, '').trim();
   return { user, pass };
 }
 
+export function getEmailConfigDiagnostics() {
+  const envUser = cleanEnvValue(process.env.GMAIL_USER || process.env.SMTP_USER || process.env.EMAIL_USER);
+  const { pass } = getGmailCredentials();
+  const appsScriptUrl = resolveAppsScriptUrl();
+  const resendApiKey = cleanEnvValue(process.env.RESEND_API_KEY || process.env.RES_API_KEY);
+  const otpSalt = cleanEnvValue(process.env.OTP_SECRET_SALT);
+
+  return {
+    hasEnvGmailUser: Boolean(envUser),
+    hasEnvGmailPass: Boolean(pass),
+    hasAppsScriptUrl: Boolean(appsScriptUrl),
+    hasResendKey: Boolean(resendApiKey),
+    hasOtpSalt: Boolean(otpSalt),
+  };
+}
+
 function getHmacSecret(): string {
-  const envSalt = process.env.OTP_SECRET_SALT?.trim();
+  const envSalt = cleanEnvValue(process.env.OTP_SECRET_SALT);
   if (envSalt) {
     return envSalt;
   }
@@ -244,12 +286,14 @@ async function sendOtpEmail(params: { toEmail: string; code: string; scope: OtpS
 
   const textBody = `Your ReSellBD verification code is: ${params.code}. It expires in ${ttlMinutes} minutes.`;
 
-  // 0. Try Google Apps Script Web App URL if configured (allows Google App Password via HTTPS on Vercel)
-  const appsScriptUrl = process.env.GMAIL_APPS_SCRIPT_URL || process.env.EMAIL_WEBHOOK_URL;
+  // 0. Try Google Apps Script Web App URL if configured (allows Gmail delivery via HTTPS on Vercel)
+  let appsScriptError: string | null = null;
+  const appsScriptUrl = resolveAppsScriptUrl();
   if (appsScriptUrl) {
     try {
-      const resp = await fetch(appsScriptUrl.trim(), {
+      const resp = await fetch(appsScriptUrl, {
         method: 'POST',
+        redirect: 'follow',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: params.toEmail,
@@ -257,24 +301,37 @@ async function sendOtpEmail(params: { toEmail: string; code: string; scope: OtpS
           html,
         }),
       });
-      const data = await resp.json().catch(() => ({}));
+      const rawText = await resp.text().catch(() => '');
+      let data: any = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (resp.ok && data?.success) {
         return;
       }
-    } catch (scriptErr) {
-      console.warn('[sendOtpEmail] Apps Script webhook error:', scriptErr);
+      const isHtmlAuthRedirect = rawText.trim().startsWith('<');
+      appsScriptError = isHtmlAuthRedirect
+        ? 'Apps Script returned HTML login/permission page (set Who has access: Anyone & authorize GmailApp).'
+        : data?.error || `Apps Script HTTP ${resp.status}`;
+      console.warn('[sendOtpEmail] Apps Script response warning:', appsScriptError);
+    } catch (scriptErr: any) {
+      appsScriptError = scriptErr?.message || String(scriptErr);
+      console.warn('[sendOtpEmail] Apps Script webhook error:', appsScriptError);
     }
   }
 
   // 1. Try Resend HTTP API over HTTPS (port 443) - works on Vercel without SMTP blocking
-  const resendApiKey = process.env.RESEND_API_KEY || process.env.RES_API_KEY;
+  let resendError: string | null = null;
+  const resendApiKey = cleanEnvValue(process.env.RESEND_API_KEY || process.env.RES_API_KEY);
   if (resendApiKey) {
     try {
       const resp = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${resendApiKey.trim()}`,
+          'Authorization': `Bearer ${resendApiKey}`,
         },
         body: JSON.stringify({
           from: 'ReSellBD Security <onboarding@resend.dev>',
@@ -288,16 +345,24 @@ async function sendOtpEmail(params: { toEmail: string; code: string; scope: OtpS
         return;
       }
       const errText = await resp.text().catch(() => '');
+      resendError = `Resend HTTP ${resp.status}: ${errText.slice(0, 120)}`;
       console.warn('[sendOtpEmail] Resend HTTP API warning:', resp.status, errText);
-    } catch (resendErr) {
-      console.warn('[sendOtpEmail] Resend HTTP API error:', resendErr);
+    } catch (resendErr: any) {
+      resendError = resendErr?.message || String(resendErr);
+      console.warn('[sendOtpEmail] Resend HTTP API error:', resendError);
     }
   }
 
-  // 2. Fall back to Gmail SMTP (port 465 / 587)
+  // 2. Gmail SMTP via Google App Password (port 465 SSL / port 587 STARTTLS)
   const { user, pass } = getGmailCredentials();
   if (!user || !pass) {
-    throw new Error('Server email configuration is missing.');
+    const err: any = new Error(
+      appsScriptError
+        ? `Apps Script failed (${appsScriptError}) and GMAIL_APP_PASSWORD is not configured on the server.`
+        : 'Server email configuration is missing (GMAIL_APP_PASSWORD is not set).'
+    );
+    err.deliveryReason = appsScriptError ? 'apps_script_failed' : 'missing_credentials';
+    throw err;
   }
 
   const mailOptions = {
@@ -318,20 +383,34 @@ async function sendOtpEmail(params: { toEmail: string; code: string; scope: OtpS
     try {
       const transporter = nodemailer.createTransport({
         ...cfg,
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 15000,
+        connectionTimeout: 4500,
+        greetingTimeout: 4500,
+        socketTimeout: 7000,
         auth: { user, pass },
       });
       await transporter.sendMail(mailOptions);
       return;
     } catch (err: any) {
       lastError = err;
-      console.warn(`[sendOtpEmail] Attempt failed on port ${cfg.port}:`, err?.message || err);
+      const errMsg = String(err?.message || err);
+      console.warn(`[sendOtpEmail] Attempt failed on port ${cfg.port}:`, errMsg);
+      if (err?.code === 'EAUTH' || errMsg.includes('535') || errMsg.includes('BadCredentials') || errMsg.includes('Username and Password not accepted')) {
+        const authErr: any = new Error('Gmail App Password was rejected by Google (535 Invalid login).');
+        authErr.deliveryReason = 'gmail_auth_failed';
+        throw authErr;
+      }
     }
   }
 
-  throw lastError || new Error('All SMTP connection attempts failed.');
+  const rawMsg = String(lastError?.message || '');
+  const isTimeout = /timeout|ETIMEDOUT|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ESOCKET/i.test(rawMsg);
+  const outErr: any = new Error(
+    appsScriptError
+      ? `Apps Script (${appsScriptError}) and Gmail SMTP (${rawMsg || 'connection failed'}) both failed.`
+      : rawMsg || resendError || 'All SMTP connection attempts failed.'
+  );
+  outErr.deliveryReason = isTimeout ? 'smtp_timeout' : 'email_delivery_failed';
+  throw outErr;
 }
 
 let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
@@ -588,15 +667,19 @@ export async function handleSendOtpRequest(req: Request, res: Response, scope: O
   const otpToken = signToken(challengePayload);
   const attemptToken = signToken(attemptPayload);
 
-  let smtpFailed = false;
   try {
     await sendOtpEmail({ toEmail: email, code: otpCode, scope });
   } catch (mailErr: any) {
-    smtpFailed = true;
-    console.warn(`[OTP:${scope}] Email dispatch failed (Vercel SMTP block / config note):`, mailErr?.message || mailErr);
-    console.log(`========================================`);
-    console.log(`[VERCEL / SERVERLESS OTP CODE FOR ${email}]: ${otpCode}`);
-    console.log(`========================================`);
+    const deliveryReason = String(mailErr?.deliveryReason || 'email_delivery_failed');
+    console.warn(`[OTP:${scope}] Email dispatch failed (${deliveryReason}):`, mailErr?.message || mailErr);
+    res.status(503).json({
+      success: false,
+      emailSent: false,
+      error: mailErr?.message || 'Could not deliver verification email.',
+      code: 'failed-precondition',
+      deliveryReason,
+    });
+    return;
   }
 
   latestChallenges.set(key, { otpToken, attemptToken, lastSentAt: now });
@@ -606,16 +689,12 @@ export async function handleSendOtpRequest(req: Request, res: Response, scope: O
   res.json({
     success: true,
     email,
-    emailSent: !smtpFailed,
-    smtpFailed,
-    devOtp: otpCode,
+    emailSent: true,
     expiresInSeconds: Math.round(ttlMs / 1000),
     cooldownSeconds: Math.round(COOLDOWN_MS / 1000),
     otpToken,
     attemptToken,
-    message: smtpFailed
-      ? 'Verification code generated. (Check Vercel deployment logs if email SMTP is restricted).'
-      : 'Verification code sent to your email.',
+    message: 'Verification code sent to your email.',
   });
 }
 

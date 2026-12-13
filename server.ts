@@ -16,6 +16,7 @@ import {
   isValidAdminPassword,
   ALLOWED_ADMIN_PERMISSIONS,
   SOLE_SUPER_ADMIN_EMAIL_CONST,
+  getEmailConfigDiagnostics,
 } from './api/_otp';
 import { handleResellerStatusEmailRequest } from './api/_resellerEmail';
 
@@ -69,6 +70,7 @@ async function startServer() {
     res.json({
       status: 'ok',
       hasGeminiKey: !!process.env.GEMINI_API_KEY,
+      emailConfig: getEmailConfigDiagnostics(),
       timestamp: new Date().toISOString(),
     });
   });
