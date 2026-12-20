@@ -1,23 +1,25 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
-import { 
-  ShieldCheck, Lock, AlertCircle, Clock, RotateCw, 
-  LogOut, CheckCircle2, AlertTriangle, KeyRound
+import { motion } from 'motion/react';
+import {
+  ShieldCheck,
+  AlertCircle,
+  RotateCw,
+  LogOut,
+  AlertTriangle,
+  KeyRound,
 } from 'lucide-react';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
 import { UserProfile } from '../../types';
-import { 
-  startSuperAdminLoginCall, 
-  verifySuperAdminOtpCall 
+import {
+  startSuperAdminLoginCall,
+  verifySuperAdminOtpCall,
 } from '../../lib/superAdminAuth';
 import { maskEmail, formatOtpErrorMessage } from '../../lib/emailOtpService';
 import { triggerHaptic } from '../../lib/nativeFeedback';
-import { 
-  SUPER_ADMIN_OTP_EXPIRY_SECONDS, 
-  SUPER_ADMIN_OTP_RESEND_COOLDOWN_SECONDS, 
+import {
+  SUPER_ADMIN_OTP_EXPIRY_SECONDS,
+  SUPER_ADMIN_OTP_RESEND_COOLDOWN_SECONDS,
   SUPER_ADMIN_OTP_MAX_ATTEMPTS,
-  SUPER_ADMIN_OTP_LOCKOUT_MINUTES 
+  SUPER_ADMIN_OTP_LOCKOUT_MINUTES,
 } from '../../config/authSecurity';
 
 interface SuperAdminOtpScreenProps {
@@ -34,57 +36,61 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [isSending, setIsSending] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [cooldown, setCooldown] = useState(0); // in seconds
+  const [cooldown, setCooldown] = useState(0); // seconds
   const [expiresIn, setExpiresIn] = useState(SUPER_ADMIN_OTP_EXPIRY_SECONDS); // 5 minutes
   const [attemptsLeft, setAttemptsLeft] = useState(SUPER_ADMIN_OTP_MAX_ATTEMPTS); // 5 attempts
   const [errorMessage, setErrorMessage] = useState('');
   const [isLocked, setIsLocked] = useState(false);
   const [lockoutRemaining, setLockoutRemaining] = useState(0);
-  const [hasInitiated, setHasInitiated] = useState(false);
   const [emailDispatched, setEmailDispatched] = useState(false);
   const [isShaking, setIsShaking] = useState(false);
 
+  const hasInitiatedRef = useRef(false);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
-  // Send OTP on initial mount
+  // Send OTP once on initial mount
   useEffect(() => {
-    if (!hasInitiated) {
-      setHasInitiated(true);
+    if (!hasInitiatedRef.current) {
+      hasInitiatedRef.current = true;
       sendOtpCode();
     }
-  }, [hasInitiated]);
+  }, []);
 
   // Resend Cooldown Countdown (60s)
   useEffect(() => {
-    let timer: any;
+    let timer: ReturnType<typeof setInterval> | undefined;
     if (cooldown > 0) {
       timer = setInterval(() => {
         setCooldown((prev) => Math.max(0, prev - 1));
       }, 1000);
     }
-    return () => clearInterval(timer);
+    return () => {
+      if (timer) clearInterval(timer);
+    };
   }, [cooldown]);
 
-  // Expiration Countdown (5 minutes = 300s)
+  // Expiration Countdown (5 minutes = 300s) — runs only after a code has been sent
   useEffect(() => {
-    let timer: any;
-    if (expiresIn > 0 && !isLocked) {
+    let timer: ReturnType<typeof setInterval> | undefined;
+    if (emailDispatched && expiresIn > 0 && !isLocked) {
       timer = setInterval(() => {
         setExpiresIn((prev) => {
           if (prev <= 1) {
-            setErrorMessage('ভেরিফিকেশন কোডের মেয়াদ শেষ হয়ে গেছে। দয়া করে নতুন কোড পাঠান। (Verification code has expired)');
+            setErrorMessage('Code expired. Please request a new one.');
             return 0;
           }
           return prev - 1;
         });
       }, 1000);
     }
-    return () => clearInterval(timer);
-  }, [expiresIn, isLocked]);
+    return () => {
+      if (timer) clearInterval(timer);
+    };
+  }, [emailDispatched, expiresIn, isLocked]);
 
   // Lockout Countdown (15 minutes)
   useEffect(() => {
-    let timer: any;
+    let timer: ReturnType<typeof setInterval> | undefined;
     if (isLocked && lockoutRemaining > 0) {
       timer = setInterval(() => {
         setLockoutRemaining((prev) => {
@@ -98,12 +104,14 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
         });
       }, 1000);
     }
-    return () => clearInterval(timer);
+    return () => {
+      if (timer) clearInterval(timer);
+    };
   }, [isLocked, lockoutRemaining]);
 
-  // Send / Resend OTP
+  // Send / Resend OTP strictly via Cloud Function 'startSuperAdminLogin'
   const sendOtpCode = async () => {
-    if (isLocked) return;
+    if (isLocked || isSending) return;
     setIsSending(true);
     setErrorMessage('');
     triggerHaptic('light');
@@ -119,30 +127,20 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
         inputRefs.current[0]?.focus();
       }, 120);
     } catch (err: any) {
-      const msg = err?.message || '';
-      console.warn('[SuperAdminOtp] Send note:', msg);
-
-      // Check if this is a 60s resend cooldown message
-      const cooldownMatch = msg.match(/wait (\d+) second/i);
-      if (cooldownMatch && cooldownMatch[1]) {
-        setEmailDispatched(true);
-        setCooldown(parseInt(cooldownMatch[1], 10));
+      const formatted = formatOtpErrorMessage(err, 'send');
+      if (formatted.isCooldown || err?.isCooldown) {
+        setCooldown(err?.cooldownSeconds || formatted.cooldownSeconds || SUPER_ADMIN_OTP_RESEND_COOLDOWN_SECONDS);
+        setErrorMessage(formatted.message);
         return;
       }
 
-      if (msg.toLowerCase().includes('wait')) {
-        setEmailDispatched(true);
-        setCooldown(60);
-        return;
-      }
-
-      setEmailDispatched(false);
-      const formatted = formatOtpErrorMessage(err);
-      if (formatted.isLocked || msg.includes('locked') || msg.includes('15 minutes')) {
+      if (formatted.isLocked || err?.isLocked) {
         handleLockoutTrigger();
-      } else {
-        setErrorMessage(err?.deliveryReason ? msg : formatted.message);
+        return;
       }
+
+      // Keep emailDispatched unchanged (remains "Not sent yet" if never succeeded)
+      setErrorMessage(formatted.message || 'Could not send the code. Please try again.');
     } finally {
       setIsSending(false);
     }
@@ -151,10 +149,9 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
   const handleLockoutTrigger = () => {
     setIsLocked(true);
     setLockoutRemaining(SUPER_ADMIN_OTP_LOCKOUT_MINUTES * 60);
-    setErrorMessage('অতিরিক্ত ভুল চেষ্টার কারণে অ্যাকাউন্টটি সাময়িকভাবে ১৫ মিনিটের জন্য লক করা হয়েছে। (Account locked for 15 minutes)');
+    setErrorMessage(`Account locked for ${SUPER_ADMIN_OTP_LOCKOUT_MINUTES} minutes due to too many failed attempts.`);
     triggerHaptic('heavy');
 
-    // Force sign-out after 3.5 seconds to protect the session
     setTimeout(() => {
       onCancelSignOut();
     }, 3500);
@@ -173,7 +170,6 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
       inputRefs.current[index + 1]?.focus();
     }
 
-    // Auto verify when all 6 digits are typed
     const fullCode = updated.join('');
     if (fullCode.length === 6) {
       executeVerification(fullCode);
@@ -205,13 +201,13 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
     }
   };
 
-  // Execute verification strictly on server
+  // Execute verification strictly via Cloud Function 'verifySuperAdminOtp'
   const executeVerification = async (codeToVerify?: string) => {
     const code = (codeToVerify || digits.join('')).trim();
     if (code.length !== 6 || isVerifying || isLocked) return;
 
-    if (expiresIn <= 0) {
-      setErrorMessage('কোডের মেয়াদ শেষ হয়ে গেছে। দয়া করে নতুন কোড পাঠান। (Verification code has expired)');
+    if (emailDispatched && expiresIn <= 0) {
+      setErrorMessage('Code expired. Please request a new one.');
       return;
     }
 
@@ -223,26 +219,11 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
       const result = await verifySuperAdminOtpCall(code, user.email);
       if (result.verified) {
         triggerHaptic('heavy');
-        // Persist verified session document to Firestore to satisfy isOtpVerified() security rules
-        try {
-          const sessionExpiresAt = result.expiresAt || (Date.now() + 12 * 60 * 60 * 1000);
-          await setDoc(doc(db, 'adminSessions', user.uid), {
-            uid: user.uid,
-            email: user.email,
-            verified: true,
-            expiresAt: sessionExpiresAt,
-            verifiedAt: serverTimestamp(),
-          });
-        } catch (sessionDocErr) {
-          console.warn('[SuperAdminOtp] Could not write adminSessions document:', sessionDocErr);
-        }
         await onVerified();
       }
     } catch (err: any) {
-      console.error('[SuperAdminOtp] Verify error:', err);
-      const formatted = formatOtpErrorMessage(err);
+      const formatted = formatOtpErrorMessage(err, 'verify');
 
-      // Decrement attempts ONLY on genuine wrong code (not on server errors)
       if (formatted.isWrongCode) {
         const remaining =
           typeof formatted.attemptsLeft === 'number'
@@ -250,7 +231,6 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
             : Math.max(0, attemptsLeft - 1);
         setAttemptsLeft(remaining);
 
-        // Shake and turn red briefly
         setIsShaking(true);
         triggerHaptic('heavy');
         setTimeout(() => {
@@ -259,7 +239,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
           inputRefs.current[0]?.focus();
         }, 650);
 
-        if (remaining <= 0 || formatted.isLocked || err.message?.includes('locked') || err.message?.includes('15 minutes')) {
+        if (remaining <= 0 || formatted.isLocked) {
           handleLockoutTrigger();
           return;
         }
@@ -285,7 +265,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
       <div className="absolute top-1/4 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] bg-gradient-to-tr from-[#0E9AA7]/15 to-[#3DD055]/15 rounded-full blur-[120px] pointer-events-none" />
       <div className="absolute -bottom-20 -right-20 w-[450px] h-[450px] bg-[#0E9AA7]/10 rounded-full blur-[100px] pointer-events-none" />
 
-      {/* Main Glass Modal Card - Single Flat Block */}
+      {/* Main Glass Modal Card */}
       <motion.div
         initial={{ opacity: 0, scale: 0.94, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -310,7 +290,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
           <div className="p-3 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-200 flex items-start gap-2.5 text-xs animate-in fade-in">
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
-              <p className="font-bold text-white">অ্যাকাউন্ট সাময়িকভাবে লক করা হয়েছে</p>
+              <p className="font-bold text-white">Account temporarily locked</p>
               <p className="text-rose-200/90 leading-relaxed text-[11px]">
                 Too many failed attempts. For your security, this account is locked for{' '}
                 <strong>{formatTimer(lockoutRemaining)}</strong>. Signing out now...
@@ -319,29 +299,42 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
           </div>
         )}
 
-
-        {/* Compact Info Row: Masked Email + Spam/Junk Reminder */}
+        {/* Compact Info Row: Masked Email + Status Label */}
         <div className="flex items-center justify-between text-[11px] flex-wrap gap-1 px-1">
           <span className="font-semibold text-slate-200">
-            {isSending
-              ? 'Sending code to '
-              : emailDispatched
-              ? 'Code sent to '
-              : 'Target email '}
             <span className="font-mono text-[#3DD055] font-bold">{maskedEmail}</span>
           </span>
-          <span className="text-amber-300 font-medium">
-            {emailDispatched ? "Check Spam/Junk if you don't see it" : isSending ? 'Sending...' : 'Not sent yet'}
+          <span
+            className={
+              emailDispatched
+                ? 'text-[#3DD055] font-semibold'
+                : isSending
+                ? 'text-slate-300 font-medium'
+                : 'text-amber-300 font-medium'
+            }
+          >
+            {isSending ? 'Sending...' : emailDispatched ? 'Code sent' : 'Not sent yet'}
           </span>
         </div>
 
-        {/* 6-Digit OTP Boxes - Never overflows 320-430px */}
+        {emailDispatched && (
+          <p className="text-[10px] text-slate-400 text-center -mt-3">
+            Check Spam/Junk if you don&apos;t see the email.
+          </p>
+        )}
+
+        {/* 6-Digit OTP Boxes */}
         <div className="space-y-2.5">
-          <div className={`flex items-center justify-center gap-2 w-full max-w-[340px] mx-auto py-1 ${isShaking ? 'animate-shake' : ''}`} onPaste={handlePaste}>
+          <div
+            className={`flex items-center justify-center gap-2 w-full max-w-[340px] mx-auto py-1 ${isShaking ? 'animate-shake' : ''}`}
+            onPaste={handlePaste}
+          >
             {digits.map((digit, idx) => (
               <input
                 key={idx}
-                ref={(el) => { inputRefs.current[idx] = el; }}
+                ref={(el) => {
+                  inputRefs.current[idx] = el;
+                }}
                 type="text"
                 inputMode="numeric"
                 autoComplete="one-time-code"
@@ -373,7 +366,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
                   type="button"
                   onClick={sendOtpCode}
                   disabled={isSending || isLocked}
-                  className="font-bold text-[#0E9AA7] hover:text-[#3DD055] underline cursor-pointer transition-colors"
+                  className="font-bold text-[#0E9AA7] hover:text-[#3DD055] underline cursor-pointer transition-colors disabled:opacity-50"
                 >
                   Resend code
                 </button>
@@ -381,7 +374,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
             </div>
 
             <div className="text-[10px] text-slate-400 font-medium">
-              {attemptsLeft} attempts left
+              {attemptsLeft} {attemptsLeft === 1 ? 'attempt' : 'attempts'} left
             </div>
 
             <div className="font-mono text-slate-300 text-[11px]">
@@ -409,12 +402,12 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
             {isVerifying ? (
               <>
                 <RotateCw className="w-4 h-4 animate-spin" />
-                <span>Verifying Credentials...</span>
+                <span>Verifying...</span>
               </>
             ) : (
               <>
                 <KeyRound className="w-4 h-4" />
-                <span>Verify & Enter Dashboard</span>
+                <span>Verify &amp; Enter Dashboard</span>
               </>
             )}
           </button>
@@ -427,7 +420,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
               className="w-full py-2 px-3 rounded-lg text-xs font-semibold text-slate-400 hover:text-rose-300 hover:bg-rose-500/10 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>Cancel & Sign Out (লগআউট)</span>
+              <span>Cancel &amp; Sign Out</span>
             </button>
           </div>
         </div>

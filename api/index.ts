@@ -1,9 +1,6 @@
 import express from 'express';
 import { GoogleGenAI } from '@google/genai';
 import {
-  handleSendOtpRequest,
-  handleVerifyOtpRequest,
-  handleClearSuperAdminSession,
   verifyFirebaseCallerIdToken,
   createFirebaseAuthUserRest,
   sendAdminWelcomeEmail,
@@ -11,7 +8,6 @@ import {
   isValidAdminPassword,
   ALLOWED_ADMIN_PERMISSIONS,
   SOLE_SUPER_ADMIN_EMAIL_CONST,
-  getEmailConfigDiagnostics,
 } from './_otp.js';
 import { handleResellerStatusEmailRequest } from './_resellerEmail.js';
 
@@ -79,57 +75,12 @@ app.get('/api/health', (req, res) => {
     status: 'ok',
     environment: 'vercel-serverless',
     hasGeminiKey: !!process.env.GEMINI_API_KEY,
-    emailConfig: getEmailConfigDiagnostics(),
     timestamp: new Date().toISOString(),
   });
 });
 
 // ==========================================
-// 0. FREE-PLAN STATELESS OTP & SUPER ADMIN 2-STEP ROUTES
-// ==========================================
-app.post('/api/send-email-otp', async (req, res) => {
-  await handleSendOtpRequest(req, res, 'register');
-});
-
-app.post('/api/verify-email-otp', async (req, res) => {
-  await handleVerifyOtpRequest(req, res, 'register');
-});
-
-app.post(['/api/super-admin-start-login', '/api/super-admin/start-login'], async (req, res) => {
-  try {
-    const caller = await verifyFirebaseCallerIdToken(req);
-    await handleSendOtpRequest(req, res, 'super_admin', caller.email);
-  } catch (err: any) {
-    res.status(err?.status || 401).json({
-      error: err?.message || 'Unauthorized',
-      code: err?.code || 'unauthenticated',
-    });
-  }
-});
-
-app.post(['/api/super-admin-verify-otp', '/api/super-admin/verify-otp'], async (req, res) => {
-  try {
-    const caller = await verifyFirebaseCallerIdToken(req);
-    await handleVerifyOtpRequest(req, res, 'super_admin', caller.email);
-  } catch (err: any) {
-    res.status(err?.status || 401).json({
-      error: err?.message || 'Unauthorized',
-      code: err?.code || 'unauthenticated',
-    });
-  }
-});
-
-app.post(['/api/super-admin-clear-session', '/api/super-admin/clear-session'], async (req, res) => {
-  try {
-    const caller = await verifyFirebaseCallerIdToken(req);
-    handleClearSuperAdminSession(req, res, caller.email);
-  } catch {
-    handleClearSuperAdminSession(req, res, String(req.body?.email || ''));
-  }
-});
-
-// ==========================================
-// 0B. FREE-PLAN SUPER ADMIN -> CREATE ADMIN & WELCOME EMAIL
+// 0. ADMIN ACCOUNT CREATION & WELCOME EMAIL
 // ==========================================
 app.post(['/api/admin-create', '/api/admin/create'], async (req, res) => {
   try {

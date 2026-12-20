@@ -6,9 +6,6 @@ import { getApps, getApp, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import {
-  handleSendOtpRequest,
-  handleVerifyOtpRequest,
-  handleClearSuperAdminSession,
   verifyFirebaseCallerIdToken,
   createFirebaseAuthUserRest,
   sendAdminWelcomeEmail,
@@ -16,7 +13,6 @@ import {
   isValidAdminPassword,
   ALLOWED_ADMIN_PERMISSIONS,
   SOLE_SUPER_ADMIN_EMAIL_CONST,
-  getEmailConfigDiagnostics,
 } from './api/_otp';
 import { handleResellerStatusEmailRequest } from './api/_resellerEmail';
 
@@ -70,51 +66,8 @@ async function startServer() {
     res.json({
       status: 'ok',
       hasGeminiKey: !!process.env.GEMINI_API_KEY,
-      emailConfig: getEmailConfigDiagnostics(),
       timestamp: new Date().toISOString(),
     });
-  });
-
-  // Stateless HMAC-signed + Nodemailer OTP routes (works in Preview, Vercel Free, & Spark Plan)
-  app.post('/api/send-email-otp', async (req, res) => {
-    await handleSendOtpRequest(req, res, 'register');
-  });
-
-  app.post('/api/verify-email-otp', async (req, res) => {
-    await handleVerifyOtpRequest(req, res, 'register');
-  });
-
-  app.post(['/api/super-admin-start-login', '/api/super-admin/start-login'], async (req, res) => {
-    try {
-      const caller = await verifyFirebaseCallerIdToken(req);
-      await handleSendOtpRequest(req, res, 'super_admin', caller.email);
-    } catch (err: any) {
-      res.status(err?.status || 401).json({
-        error: err?.message || 'Unauthorized',
-        code: err?.code || 'unauthenticated',
-      });
-    }
-  });
-
-  app.post(['/api/super-admin-verify-otp', '/api/super-admin/verify-otp'], async (req, res) => {
-    try {
-      const caller = await verifyFirebaseCallerIdToken(req);
-      await handleVerifyOtpRequest(req, res, 'super_admin', caller.email);
-    } catch (err: any) {
-      res.status(err?.status || 401).json({
-        error: err?.message || 'Unauthorized',
-        code: err?.code || 'unauthenticated',
-      });
-    }
-  });
-
-  app.post(['/api/super-admin-clear-session', '/api/super-admin/clear-session'], async (req, res) => {
-    try {
-      const caller = await verifyFirebaseCallerIdToken(req);
-      handleClearSuperAdminSession(req, res, caller.email);
-    } catch {
-      handleClearSuperAdminSession(req, res, String(req.body?.email || ''));
-    }
   });
 
   app.post(['/api/admin-create', '/api/admin/create'], async (req, res) => {
