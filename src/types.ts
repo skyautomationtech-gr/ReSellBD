@@ -194,6 +194,11 @@ export interface UserProfile {
   displayDensity?: 'compact' | 'comfortable';
   defaultHomeView?: 'home' | 'catalog';
   reduceMotion?: boolean;
+  preferences?: {
+    updatePref?: UpdatePreference;
+    [key: string]: any;
+  };
+  appVersionHistory?: AppVersionHistoryItem[];
   documentsSubmitted?: boolean;
   pendingSince?: any; // Firestore Server Timestamp
   submittedAt?: any; // Firestore Server Timestamp
@@ -628,15 +633,31 @@ export interface ChangelogEntry {
   publishedByName?: string;
 }
 
+export type UpdatePreference = 'notify' | 'remind_later' | 'required_only';
+
+export interface AppVersionHistoryItem {
+  version: string;
+  buildNumber?: string;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  platform?: string;
+}
+
 export interface AppVersionConfig {
   version: string;
   releasedAt: any;
   releaseNotes?: string;
   versionCode?: number;
+  buildNumber?: string;
   minRequiredVersion?: string;
   isMandatory?: boolean;
   apkUrl?: string;
   storeUrl?: string;
+  apkSize?: string | number;
+  fileSize?: string | number;
+  size?: string | number;
+  releaseChannel?: string;
+  buildDate?: string;
 }
 
 export interface CartItem {
