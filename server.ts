@@ -19,6 +19,10 @@ import {
   handleSuperAdminClear,
 } from './api/_lib/emailOtpHandlers';
 import { handleResellerStatusEmailRequest } from './api/_resellerEmail';
+import {
+  handleResolveLogin,
+  handleFinalizeRegistration,
+} from './api/_lib/authHandlers';
 import { getAdminDb } from './api/_lib/adminApp';
 import {
   applyCors,
@@ -74,6 +78,10 @@ async function startServer() {
   app.post('/api/otp/super-admin/start', handleSuperAdminStart);
   app.post('/api/otp/super-admin/verify', handleSuperAdminVerify);
   app.post('/api/otp/super-admin/clear', handleSuperAdminClear);
+
+  // Auth login resolution & registration finalization routes (shared with Vercel api/index.ts)
+  app.post('/api/auth/resolve-login', handleResolveLogin);
+  app.post('/api/auth/finalize-registration', handleFinalizeRegistration);
 
   app.post(['/api/admin-create', '/api/admin/create'], async (req, res) => {
     try {

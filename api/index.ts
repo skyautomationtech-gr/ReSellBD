@@ -17,6 +17,10 @@ import {
   handleSuperAdminClear,
 } from './_lib/emailOtpHandlers.js';
 import { handleResellerStatusEmailRequest } from './_resellerEmail.js';
+import {
+  handleResolveLogin,
+  handleFinalizeRegistration,
+} from './_lib/authHandlers.js';
 import { getAdminDb } from './_lib/adminApp.js';
 import {
   applyCors,
@@ -90,6 +94,12 @@ app.post('/api/otp/verify-email-otp', handleVerifyEmailOtp);
 app.post('/api/otp/super-admin/start', handleSuperAdminStart);
 app.post('/api/otp/super-admin/verify', handleSuperAdminVerify);
 app.post('/api/otp/super-admin/clear', handleSuperAdminClear);
+
+// ==========================================
+// 0A. AUTH LOGIN RESOLUTION & REGISTRATION FINALIZATION
+// ==========================================
+app.post('/api/auth/resolve-login', handleResolveLogin);
+app.post('/api/auth/finalize-registration', handleFinalizeRegistration);
 
 // ==========================================
 // 0B. ADMIN ACCOUNT CREATION & WELCOME EMAIL

@@ -1,13 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { signInWithEmailAndPassword, createUserWithEmailAndPassword, setPersistence, browserLocalPersistence, browserSessionPersistence, signOut } from 'firebase/auth';
-import { collection, query, where, getDocs, limit, doc, getDoc, updateDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { signInWithEmailAndPassword, setPersistence, browserLocalPersistence, browserSessionPersistence, signOut } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 import { Capacitor } from '@capacitor/core';
 import { auth, db } from '../../lib/firebase';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
 import { Eye, EyeOff, Mail, Lock, AlertCircle, ShieldCheck } from 'lucide-react';
 import { useNetwork } from '../../context/NetworkContext';
 import { resolveLoginIdentifier } from '../../lib/resellerRegistrationService';
-import { normalizeResellerIdForLogin } from '../../lib/resellerIdHelper';
 import { recordLoginHistory } from '../../lib/deviceSecurity';
 import resellbdLogo from '../../assets/images/logo.png';
 
@@ -72,74 +71,22 @@ export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister, onLogi
       const rawInput = identifier.trim();
       let targetEmail = rawInput.toLowerCase();
 
-      // Check if identifier is not an email
+      // Resolve non-email identifiers (Reseller ID or Bangladesh mobile number) via server route
       if (!rawInput.includes('@')) {
-        const isResellerId = /^RSB-|^SGR-/i.test(rawInput) || /[a-z]/i.test(rawInput);
-
-        if (isResellerId) {
-          // Normalize typed Reseller ID (trim, uppercase, prepend SGR- if starts with RSB-)
-          const normalizedLoginId = normalizeResellerIdForLogin(rawInput);
-          try {
-            const resolvedEmail = await resolveLoginIdentifier(normalizedLoginId);
-            targetEmail = resolvedEmail.toLowerCase().trim();
-          } catch (resErr: any) {
-            // Generic error message so IDs cannot be enumerated
-            setError('Invalid ID or password. Please verify your credentials.');
-            setLoading(false);
-            return;
+        try {
+          const resolvedEmail = await resolveLoginIdentifier(rawInput);
+          targetEmail = resolvedEmail.toLowerCase().trim();
+        } catch (resErr: any) {
+          if (resErr?.code === 'rate_limited') {
+            const mins = Math.max(1, Math.ceil(Number(resErr?.retryAfterSeconds || 900) / 60));
+            setError(`Too many attempts. Try again in ${mins} minutes.`);
+          } else if (resErr?.code === 'network_error') {
+            setError('Could not reach the server. Check your connection and try again.');
+          } else {
+            setError('Invalid ID or password.');
           }
-        } else {
-          // Mobile number resolution
-          const cleanMobile = rawInput.replace(/[^0-9+]/g, '');
-
-          // Prepare candidate mobile formats to check in Firestore
-          let mobileCandidates = [rawInput, cleanMobile];
-
-          if (cleanMobile.startsWith('+88')) {
-            const noPrefix = cleanMobile.replace('+88', '');
-            mobileCandidates.push(noPrefix);
-            mobileCandidates.push('0' + noPrefix);
-            mobileCandidates.push('88' + noPrefix);
-          } else if (cleanMobile.startsWith('880')) {
-            const noPrefix = cleanMobile.slice(2); // '017...'
-            mobileCandidates.push(noPrefix);
-            mobileCandidates.push('+' + cleanMobile);
-          } else if (cleanMobile.startsWith('0')) {
-            mobileCandidates.push('+88' + cleanMobile);
-            mobileCandidates.push('88' + cleanMobile);
-            mobileCandidates.push(cleanMobile.slice(1)); // 17... (10 digits)
-          } else if (cleanMobile.length === 10 && cleanMobile.startsWith('1')) {
-            mobileCandidates.push('0' + cleanMobile);
-            mobileCandidates.push('+880' + cleanMobile);
-            mobileCandidates.push('880' + cleanMobile);
-          }
-
-          // Deduplicate non-empty candidates
-          mobileCandidates = Array.from(new Set(mobileCandidates.filter(Boolean)));
-
-          let foundEmail = '';
-          let foundUserDoc: any = null;
-
-          for (const mNum of mobileCandidates) {
-            try {
-              const q = query(collection(db, 'users'), where('mobile', '==', mNum), limit(1));
-              const querySnapshot = await getDocs(q);
-              if (!querySnapshot.empty) {
-                foundUserDoc = querySnapshot.docs[0].data();
-                foundEmail = foundUserDoc.email;
-                break;
-              }
-            } catch (qErr) {
-              console.warn('Error querying mobile number candidate:', mNum, qErr);
-            }
-          }
-
-          if (!foundEmail) {
-            setError('এই মোবাইল নম্বরে কোনো অ্যাকাউন্ট পাওয়া যায়নি। অনুগ্রহ করে সঠিক মোবাইল বা ইমেইল দিয়ে চেষ্টা করুন। (No account found with this mobile number)');
-            setLoading(false);
-            return;
-          }
-          targetEmail = foundEmail.toLowerCase().trim();
+          setLoading(false);
+          return;
         }
       }
 
@@ -148,39 +95,9 @@ export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister, onLogi
         setTimeout(() => reject(new Error('timeout')), 15000)
       );
 
-      let userCredential;
-      try {
-        userCredential = await Promise.race([signInPromise, timeoutPromise]);
-      } catch (authErr: any) {
-        const cleanEmail = targetEmail.toLowerCase().trim();
-        // Check Firestore to see if account exists and give precise user feedback
-        try {
-          const q = query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1));
-          const snap = await getDocs(q);
-          if (!snap.empty) {
-            const uData = snap.docs[0].data();
-            if (uData.status === 'suspended') {
-              setError('আপনার অ্যাকাউন্টটি সাময়িকভাবে স্থগিত (Suspended) করা হয়েছে। বিস্তারিত জানতে সাপোর্টে যোগাযোগ করুন।');
-              setLoading(false);
-              return;
-            } else if (uData.status === 'pending') {
-              setError('আপনার অ্যাকাউন্টটি এখনও অনুমোদনের (Pending Approval) অপেক্ষায় রয়েছে। অনুমোদিত হলে লগইন করতে পারবেন।');
-              setLoading(false);
-              return;
-            } else if (uData.status === 'rejected') {
-              setError(`আপনার অ্যাকাউন্ট রেজিস্ট্রেশন বাতিল করা হয়েছে। কারণ: ${uData.rejectReason || 'বিস্তারিত তথ্যের জন্য সাপোর্টে যোগাযোগ করুন।'}`);
-              setLoading(false);
-              return;
-            }
-          }
-        } catch (fsErr) {
-          console.warn('Could not check user status in Firestore:', fsErr);
-        }
+      const userCredential = await Promise.race([signInPromise, timeoutPromise]);
 
-        throw authErr;
-      }
-
-      // Sync password to Firestore so Super Admin can view it & enforce platform restriction
+      // Verify role for native mobile platform restriction
       if (userCredential && userCredential.user) {
         try {
           const userDocRef = doc(db, 'users', userCredential.user.uid);
@@ -191,22 +108,23 @@ export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister, onLogi
             // Mobile APK Platform restriction: only allow resellers
             if (Capacitor.isNativePlatform()) {
               if (userData.role !== 'reseller') {
-                // Instantly sign out and reject
                 await signOut(auth);
-                throw new Error('এই মোবাইল অ্যাপটি শুধুমাত্র রিসেলারদের জন্য তৈরি। অ্যাডমিনদের অবশ্যই ব্রাউজার/ওয়েবসাইট (Vercel) থেকে লগইন করতে হবে। (Admins must log in via the Vercel web panel; this app is strictly for Resellers.)');
+                const platformErr = new Error(
+                  'This mobile app is strictly for resellers. Admins must log in through the web panel.'
+                ) as Error & { isPlatformError?: boolean };
+                platformErr.isPlatformError = true;
+                throw platformErr;
               }
             }
-
-            // Validated platform access
           }
-        } catch (syncErr: any) {
-          if (syncErr.message && (syncErr.message.includes('রিসেলারদের') || syncErr.message.includes('Resellers'))) {
-            throw syncErr;
+        } catch (roleErr: any) {
+          if (roleErr?.isPlatformError) {
+            throw roleErr;
           }
-          console.warn('Could not sync password or verify role in Firestore:', syncErr);
+          console.warn('Could not verify role in Firestore:', roleErr);
         }
 
-        // Record device login security monitoring FIRST on server before completing login
+        // Record device login security monitoring on server before completing login
         try {
           console.log('[AuthDebug] Auth sign-in successful. Updating device record on server FIRST...');
           const { isNewDevice, sessionId } = await recordLoginHistory(userCredential.user.uid);
@@ -223,23 +141,13 @@ export const LoginForm: React.FC<LoginFormProps> = ({ onSwitchToRegister, onLogi
       onLoginSuccess();
     } catch (err: any) {
       console.warn('[AuthDebug] Login attempt failed:', err?.code || err?.message, err);
-      let msg = 'ভুল ইমেইল/মোবাইল বা পাসওয়ার্ড। অনুগ্রহ করে আবার চেষ্টা করুন।';
-      if (err.message === 'timeout') {
-        msg = 'সার্ভার সংযোগ সময় শেষ হয়ে গেছে। আপনার ইন্টারনেট কানেকশন চেক করে পুনরায় চেষ্টা করুন। (Connection timed out)';
-      } else if (
-        err.code === 'auth/invalid-credential' ||
-        err.code === 'auth/user-not-found' ||
-        err.code === 'auth/wrong-password'
-      ) {
-        msg = 'ইমেইল/মোবাইল অথবা পাসওয়ার্ড সঠিক নয়। পাসওয়ার্ড ভুলে গেলে নিচে "Forgot Password?" অপশনে ক্লিক করুন বা নতুন অ্যাকাউন্ট রেজিস্টার করুন।';
-      } else if (err.code === 'auth/invalid-email') {
-        msg = 'ইমেইল অ্যাড্রেসের ফরম্যাট সঠিক নয়। সঠিক ইমেইল বা ১১ ডিজিটের মোবাইল নম্বর দিন।';
-      } else if (err.code === 'auth/network-request-failed') {
-        msg = 'ইন্টারনেট সংযোগ পাওয়া যায়নি। আপনার ডিভাইস বা মোবাইল ডাটা/ওয়াইফাই চেক করে আবার চেষ্টা করুন।';
-      } else if (err.code === 'auth/too-many-requests') {
-        msg = 'অতিরিক্ত ভুল চেষ্টার কারণে অ্যাকাউন্ট সাময়িকভাবে বন্ধ রাখা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন বা পাসওয়ার্ড রিসেট করুন।';
-      } else if (err.message && !err.message.includes('auth/')) {
+      let msg = 'Invalid ID or password.';
+      if (err?.isPlatformError && err?.message) {
         msg = err.message;
+      } else if (err?.message === 'timeout' || err?.code === 'auth/network-request-failed') {
+        msg = 'Could not reach the server. Check your connection and try again.';
+      } else if (err?.code === 'auth/too-many-requests') {
+        msg = 'Too many attempts. Try again in 15 minutes.';
       }
       setError(msg);
     } finally {
