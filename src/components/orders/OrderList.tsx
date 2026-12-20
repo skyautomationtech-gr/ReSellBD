@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
-  collection, query, where, getDocs, doc, runTransaction, serverTimestamp, getDoc, updateDoc
+  collection, query, where, limit, getDocs, doc, runTransaction, serverTimestamp, getDoc
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { Order, OrderStatus, OrderPaymentStatus, UserProfile, Product } from '../../types';
@@ -33,6 +33,19 @@ const statusSteps: OrderStatus[] = [
   'shipped',
   'delivered',
 ];
+
+const ALLOWED_STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  pending: ['accepted', 'packing', 'ready_to_ship', 'shipped', 'delivered', 'cancelled'],
+  accepted: ['packing', 'ready_to_ship', 'shipped', 'delivered', 'cancelled'],
+  packing: ['ready_to_ship', 'shipped', 'delivered', 'cancelled'],
+  ready_to_ship: ['shipped', 'delivered', 'cancelled'],
+  shipped: ['delivered', 'cancelled', 'returned'],
+  delivered: ['cancelled', 'returned'],
+  cancelled: [],
+  returned: [],
+};
+
+const roundMoney = (val: number): number => Math.round(val * 100) / 100;
 
 const statusMeta: Record<OrderStatus, { label: string; accentColor: string; edgeColor: string; textColor: string; bgColor: string }> = {
   pending: {
@@ -210,7 +223,7 @@ export const OrderList: React.FC<OrderListProps> = ({ user }) => {
     }
   };
 
-  // Status Change Logic with Firestore Transactions (Preserved 100%)
+  // Status Change Logic with Firestore Transactions
   const handleUpdateOrderStatus = async (order: Order, newStatus: OrderStatus) => {
     if (order.status === newStatus) return;
     setUpdatingStatusId(order.id);
@@ -218,8 +231,23 @@ export const OrderList: React.FC<OrderListProps> = ({ user }) => {
 
     let currentOrderData: any = null;
     let calculatedCommission = 0;
+    let didCreditCommission = false;
 
     try {
+      // Pre-query legacy commission transaction IDs for orders that may lack commissionCredited
+      let candidateCommissionTxRefs: ReturnType<typeof doc>[] = [];
+      if (newStatus === 'cancelled' || newStatus === 'returned') {
+        const legacyTxSnap = await getDocs(
+          query(
+            collection(db, 'transactions'),
+            where('orderId', '==', order.id),
+            where('type', '==', 'commission'),
+            limit(5)
+          )
+        );
+        candidateCommissionTxRefs = legacyTxSnap.docs.map((d) => doc(db, 'transactions', d.id));
+      }
+
       await runTransaction(db, async (transaction) => {
         const orderRef = doc(db, 'orders', order.id);
         const orderSnap = await transaction.get(orderRef);
@@ -230,169 +258,294 @@ export const OrderList: React.FC<OrderListProps> = ({ user }) => {
         currentOrderData = {
           ...orderSnap.data(),
           id: orderSnap.id,
-        } as Order;
-        const prevStatus = currentOrderData.status;
+        } as Order & {
+          commissionCredited?: boolean;
+          creditedCommissionAmount?: number;
+          stockDeducted?: boolean;
+        };
+        const prevStatus: OrderStatus = currentOrderData.status;
 
-        // Case 1: Transitioning TO "delivered" for the first time
-        if (newStatus === 'delivered' && prevStatus !== 'delivered') {
-          const productRef = doc(db, 'products', currentOrderData.productId);
-          const settingsRef = doc(db, 'commissionSettings', 'global');
-          const walletRef = doc(db, 'wallets', currentOrderData.resellerId);
-
-          const [productSnap, settingsSnap, walletSnap] = await Promise.all([
-            transaction.get(productRef),
-            transaction.get(settingsRef),
-            transaction.get(walletRef),
-          ]);
-
-          let productUpdatePayload: any = null;
-          if (productSnap.exists()) {
-            const productData = productSnap.data();
-            let newMainStock = productData.stock || 0;
-
-            if (productData.hasVariants && productData.variants && currentOrderData.variantId) {
-              const updatedVariants = productData.variants.map((v: any) => {
-                if (v.id === currentOrderData.variantId) {
-                  const currentVarStock = v.stock || 0;
-                  return { ...v, stock: Math.max(0, currentVarStock - currentOrderData.quantity) };
-                }
-                return v;
-              });
-              newMainStock = updatedVariants.reduce((sum: number, v: any) => sum + (v.stock || 0), 0);
-              productUpdatePayload = {
-                variants: updatedVariants,
-                stock: newMainStock,
-                updatedAt: serverTimestamp(),
-              };
-            } else {
-              newMainStock = Math.max(0, newMainStock - currentOrderData.quantity);
-              productUpdatePayload = {
-                stock: newMainStock,
-                updatedAt: serverTimestamp(),
-              };
-            }
-          }
-
-          calculatedCommission = currentOrderData.sellAmount || 0;
-          if (settingsSnap.exists()) {
-            const settings = settingsSnap.data();
-            const catOverride = settings.categoryOverrides?.find(
-              (c: any) => c.categoryId === currentOrderData.categoryId
-            );
-
-            const activeType = catOverride ? catOverride.commissionType : settings.defaultType || 'sell_amount';
-
-            if (activeType === 'percentage') {
-              const pct = catOverride ? catOverride.value : settings.percentageValue || 10;
-              calculatedCommission = ((currentOrderData.totalAmount || 0) * pct) / 100;
-            } else if (activeType === 'fixed') {
-              const fixedVal = catOverride ? catOverride.value : settings.fixedValue || 100;
-              calculatedCommission = fixedVal * (currentOrderData.quantity || 1);
-            }
-          }
-
-          if (productUpdatePayload) {
-            transaction.update(productRef, productUpdatePayload);
-          }
-
-          const resolvedOrderId = String(currentOrderData.id || orderSnap.id || order.id || '').trim();
-          const resolvedResellerId = String(currentOrderData.resellerId || order.resellerId || '').trim();
-          const resolvedOrderNumber = String(currentOrderData.orderNumber || order.orderNumber || 'ORD-UNKNOWN').trim();
-          const resolvedResellerName = String(currentOrderData.resellerName || order.resellerName || 'Reseller').trim();
-          const resolvedResellerShopName = String(currentOrderData.resellerShopName || order.resellerShopName || 'Shop').trim();
-          const resolvedAmount = Number(calculatedCommission) || 0;
-
-          if (!resolvedOrderId || !resolvedResellerId) {
-            throw new Error('Transaction aborted: orderId or resellerId missing.');
-          }
-
-          const newTxRef = doc(collection(db, 'transactions'));
-          transaction.set(newTxRef, {
-            resellerId: resolvedResellerId,
-            resellerName: resolvedResellerName,
-            resellerShopName: resolvedResellerShopName,
-            type: 'commission',
-            amount: resolvedAmount,
-            status: 'approved',
-            orderId: resolvedOrderId,
-            orderNumber: resolvedOrderNumber,
-            createdAt: serverTimestamp(),
-          });
-
-          if (walletSnap.exists()) {
-            const wData = walletSnap.data();
-            transaction.update(walletRef, {
-              balance: (wData.balance || 0) + resolvedAmount,
-              totalEarned: (wData.totalEarned || 0) + resolvedAmount,
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            transaction.set(walletRef, {
-              resellerId: resolvedResellerId,
-              balance: resolvedAmount,
-              totalEarned: resolvedAmount,
-              totalWithdrawn: 0,
-              updatedAt: serverTimestamp(),
-            });
-          }
+        if (prevStatus === newStatus) {
+          throw new Error('Order already has this status.');
         }
 
-        // Case 2: Transitioning TO "cancelled" or "returned" AFTER it was already "delivered"
-        if ((newStatus === 'cancelled' || newStatus === 'returned') && prevStatus === 'delivered') {
-          const productRef = doc(db, 'products', currentOrderData.productId);
-          const walletRef = doc(db, 'wallets', currentOrderData.resellerId);
-
-          const [productSnap, walletSnap] = await Promise.all([
-            transaction.get(productRef),
-            transaction.get(walletRef),
-          ]);
-
-          let productUpdatePayload: any = null;
-          if (productSnap.exists()) {
-            const productData = productSnap.data();
-            let newMainStock = productData.stock || 0;
-
-            if (productData.hasVariants && productData.variants && currentOrderData.variantId) {
-              const updatedVariants = productData.variants.map((v: any) => {
-                if (v.id === currentOrderData.variantId) {
-                  return { ...v, stock: (v.stock || 0) + currentOrderData.quantity };
-                }
-                return v;
-              });
-              newMainStock = updatedVariants.reduce((sum: number, v: any) => sum + (v.stock || 0), 0);
-              productUpdatePayload = {
-                variants: updatedVariants,
-                stock: newMainStock,
-                updatedAt: serverTimestamp(),
-              };
-            } else {
-              newMainStock = newMainStock + currentOrderData.quantity;
-              productUpdatePayload = {
-                stock: newMainStock,
-                updatedAt: serverTimestamp(),
-              };
-            }
-          }
-
-          if (productUpdatePayload) {
-            transaction.update(productRef, productUpdatePayload);
-          }
-
-          if (walletSnap.exists()) {
-            const wData = walletSnap.data();
-            const revAmount = currentOrderData.sellAmount || 0;
-            transaction.update(walletRef, {
-              balance: Math.max(0, (wData.balance || 0) - revAmount),
-              totalEarned: Math.max(0, (wData.totalEarned || 0) - revAmount),
-              updatedAt: serverTimestamp(),
-            });
-          }
+        const allowedNext = ALLOWED_STATUS_TRANSITIONS[prevStatus] || [];
+        if (!allowedNext.includes(newStatus)) {
+          const fromLabel = String(prevStatus).replace(/_/g, ' ');
+          const toLabel = String(newStatus).replace(/_/g, ' ');
+          throw new Error(`Cannot change order status from ${fromLabel} to ${toLabel}.`);
         }
 
-        transaction.update(orderRef, {
+        const resolvedOrderId = String(currentOrderData.id || orderSnap.id || order.id || '').trim();
+        const resolvedResellerId = String(currentOrderData.resellerId || '').trim();
+        const resolvedOrderNumber = String(currentOrderData.orderNumber || 'ORD-UNKNOWN').trim();
+        const resolvedResellerName = String(currentOrderData.resellerName || 'Reseller').trim();
+        const resolvedResellerShopName = String(currentOrderData.resellerShopName || 'Shop').trim();
+
+        const orderUpdatePayload: Record<string, any> = {
           status: newStatus,
           updatedAt: serverTimestamp(),
-        });
+        };
+
+        // Case 1: Transitioning TO "delivered"
+        if (newStatus === 'delivered' && prevStatus !== 'delivered') {
+          if (!resolvedOrderId || !resolvedResellerId) {
+            throw new Error('Order or reseller ID is missing.');
+          }
+
+          const shouldDeductStock = currentOrderData.stockDeducted !== true;
+          const shouldCreditCommission = currentOrderData.commissionCredited !== true;
+          const qty = Number(currentOrderData.quantity);
+
+          if (shouldDeductStock && (!Number.isFinite(qty) || qty <= 0)) {
+            throw new Error('Invalid order quantity.');
+          }
+
+          const productId = String(currentOrderData.productId || '').trim();
+          const productRef = productId ? doc(db, 'products', productId) : null;
+          const settingsRef = doc(db, 'commissionSettings', 'global');
+          const walletRef = doc(db, 'wallets', resolvedResellerId);
+          const resellerRef = doc(db, 'users', resolvedResellerId);
+
+          const [productSnap, settingsSnap, walletSnap, resellerSnap] = await Promise.all([
+            productRef && shouldDeductStock ? transaction.get(productRef) : Promise.resolve(null),
+            shouldCreditCommission ? transaction.get(settingsRef) : Promise.resolve(null),
+            shouldCreditCommission ? transaction.get(walletRef) : Promise.resolve(null),
+            shouldCreditCommission ? transaction.get(resellerRef) : Promise.resolve(null),
+          ]);
+
+          // Deduct stock only if not already deducted, never below 0
+          let productUpdatePayload: any = null;
+          if (shouldDeductStock && productRef && productSnap && productSnap.exists()) {
+            const productData = productSnap.data();
+
+            if (productData.hasVariants && Array.isArray(productData.variants) && currentOrderData.variantId) {
+              let foundVariant = false;
+              const updatedVariants = productData.variants.map((v: any) => {
+                if (v.id === currentOrderData.variantId) {
+                  foundVariant = true;
+                  const currentVarStock = Number(v.stock || 0);
+                  if (currentVarStock < qty) {
+                    throw new Error('Not enough stock for this product variant.');
+                  }
+                  return { ...v, stock: currentVarStock - qty };
+                }
+                return v;
+              });
+              if (!foundVariant) {
+                throw new Error('Product variant not found. Cannot update stock.');
+              }
+              const newMainStock = updatedVariants.reduce((sum: number, v: any) => sum + Number(v.stock || 0), 0);
+              productUpdatePayload = {
+                variants: updatedVariants,
+                stock: newMainStock,
+                updatedAt: serverTimestamp(),
+              };
+            } else {
+              const currentMainStock = Number(productData.stock || 0);
+              if (currentMainStock < qty) {
+                throw new Error('Not enough stock for this product.');
+              }
+              productUpdatePayload = {
+                stock: currentMainStock - qty,
+                updatedAt: serverTimestamp(),
+              };
+            }
+            orderUpdatePayload.stockDeducted = true;
+          }
+
+          // Compute and credit commission only if not already credited
+          let resolvedAmount = 0;
+          if (shouldCreditCommission) {
+            const resellerData = resellerSnap && resellerSnap.exists() ? resellerSnap.data() : null;
+            const customRate = resellerData?.customCommissionRate;
+            const hasCustomRate =
+              typeof customRate === 'number' && Number.isFinite(customRate) && customRate >= 0;
+
+            if (hasCustomRate) {
+              calculatedCommission = ((Number(currentOrderData.totalAmount) || 0) * customRate) / 100;
+            } else {
+              calculatedCommission = Number(currentOrderData.sellAmount) || 0;
+              if (settingsSnap && settingsSnap.exists()) {
+                const settings = settingsSnap.data();
+                const catOverride = settings.categoryOverrides?.find(
+                  (c: any) => c.categoryId === currentOrderData.categoryId
+                );
+
+                const activeType = catOverride ? catOverride.commissionType : settings.defaultType || 'sell_amount';
+
+                if (activeType === 'percentage') {
+                  const pct = catOverride ? Number(catOverride.value || 0) : Number(settings.percentageValue ?? 10);
+                  calculatedCommission = ((Number(currentOrderData.totalAmount) || 0) * pct) / 100;
+                } else if (activeType === 'fixed') {
+                  const fixedVal = catOverride ? Number(catOverride.value || 0) : Number(settings.fixedValue ?? 100);
+                  calculatedCommission = fixedVal * (Number(currentOrderData.quantity) || 1);
+                }
+              }
+            }
+
+            resolvedAmount = roundMoney(Math.max(0, Number(calculatedCommission) || 0));
+            calculatedCommission = resolvedAmount;
+            didCreditCommission = true;
+          } else {
+            calculatedCommission = Number(currentOrderData.creditedCommissionAmount || 0);
+          }
+
+          // Perform writes after all reads
+          if (productRef && productUpdatePayload) {
+            transaction.update(productRef, productUpdatePayload);
+          }
+
+          if (shouldCreditCommission) {
+            const newTxRef = doc(collection(db, 'transactions'));
+            transaction.set(newTxRef, {
+              resellerId: resolvedResellerId,
+              resellerName: resolvedResellerName,
+              resellerShopName: resolvedResellerShopName,
+              type: 'commission',
+              amount: resolvedAmount,
+              status: 'approved',
+              orderId: resolvedOrderId,
+              orderNumber: resolvedOrderNumber,
+              createdAt: serverTimestamp(),
+            });
+
+            if (walletSnap && walletSnap.exists()) {
+              const wData = walletSnap.data();
+              transaction.update(walletRef, {
+                balance: roundMoney(Number(wData.balance || 0) + resolvedAmount),
+                totalEarned: roundMoney(Number(wData.totalEarned || 0) + resolvedAmount),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              transaction.set(walletRef, {
+                resellerId: resolvedResellerId,
+                balance: resolvedAmount,
+                totalEarned: resolvedAmount,
+                totalWithdrawn: 0,
+                updatedAt: serverTimestamp(),
+              });
+            }
+
+            orderUpdatePayload.commissionCredited = true;
+            orderUpdatePayload.creditedCommissionAmount = resolvedAmount;
+            orderUpdatePayload.creditedAt = serverTimestamp();
+          }
+        }
+
+        // Case 2: Transitioning TO "cancelled" or "returned" AFTER it was "delivered"
+        if ((newStatus === 'cancelled' || newStatus === 'returned') && prevStatus === 'delivered') {
+          const shouldRestoreStock = currentOrderData.stockDeducted === true;
+          const productId = String(currentOrderData.productId || '').trim();
+          const productRef = productId ? doc(db, 'products', productId) : null;
+          const walletRef = doc(db, 'wallets', resolvedResellerId);
+
+          const hasCommissionFlag = typeof currentOrderData.commissionCredited === 'boolean';
+          const needsReversal =
+            currentOrderData.commissionCredited === true || !hasCommissionFlag;
+
+          const [productSnap, walletSnap, ...legacyTxSnaps] = await Promise.all([
+            productRef && shouldRestoreStock ? transaction.get(productRef) : Promise.resolve(null),
+            needsReversal ? transaction.get(walletRef) : Promise.resolve(null),
+            ...(!hasCommissionFlag
+              ? candidateCommissionTxRefs.map((ref) => transaction.get(ref))
+              : []),
+          ]);
+
+          let revAmount: number | null = null;
+          if (needsReversal) {
+            if (currentOrderData.commissionCredited === true) {
+              const storedAmt = Number(currentOrderData.creditedCommissionAmount);
+              if (!Number.isFinite(storedAmt) || storedAmt < 0) {
+                throw new Error('Cannot reverse automatically. Ask the Super Admin.');
+              }
+              revAmount = roundMoney(storedAmt);
+            } else {
+              // Old order without commissionCredited flag: look up approved commission tx
+              const matchingTxs = legacyTxSnaps.filter((snap) => {
+                if (!snap.exists()) return false;
+                const d = snap.data();
+                return (
+                  d.type === 'commission' &&
+                  d.orderId === resolvedOrderId &&
+                  d.status === 'approved'
+                );
+              });
+              if (matchingTxs.length !== 1) {
+                throw new Error('Cannot reverse automatically. Ask the Super Admin.');
+              }
+              const txAmt = Number(matchingTxs[0].data()?.amount);
+              if (!Number.isFinite(txAmt) || txAmt < 0) {
+                throw new Error('Cannot reverse automatically. Ask the Super Admin.');
+              }
+              revAmount = roundMoney(txAmt);
+            }
+
+            if (revAmount > 0 && (!walletSnap || !walletSnap.exists())) {
+              throw new Error('Cannot reverse automatically. Ask the Super Admin.');
+            }
+          }
+
+          let productUpdatePayload: any = null;
+          if (shouldRestoreStock && productRef && productSnap && productSnap.exists()) {
+            const productData = productSnap.data();
+            const qty = Number(currentOrderData.quantity || 0);
+
+            if (productData.hasVariants && Array.isArray(productData.variants) && currentOrderData.variantId) {
+              const updatedVariants = productData.variants.map((v: any) => {
+                if (v.id === currentOrderData.variantId) {
+                  return { ...v, stock: Number(v.stock || 0) + qty };
+                }
+                return v;
+              });
+              const newMainStock = updatedVariants.reduce((sum: number, v: any) => sum + Number(v.stock || 0), 0);
+              productUpdatePayload = {
+                variants: updatedVariants,
+                stock: newMainStock,
+                updatedAt: serverTimestamp(),
+              };
+            } else {
+              productUpdatePayload = {
+                stock: Number(productData.stock || 0) + qty,
+                updatedAt: serverTimestamp(),
+              };
+            }
+            orderUpdatePayload.stockDeducted = false;
+          }
+
+          // Perform writes after all reads
+          if (productRef && productUpdatePayload) {
+            transaction.update(productRef, productUpdatePayload);
+          }
+
+          if (needsReversal && revAmount !== null) {
+            const reversalTxRef = doc(collection(db, 'transactions'));
+            transaction.set(reversalTxRef, {
+              resellerId: resolvedResellerId,
+              resellerName: resolvedResellerName,
+              resellerShopName: resolvedResellerShopName,
+              type: 'commission_reversal',
+              amount: revAmount,
+              status: 'approved',
+              orderId: resolvedOrderId,
+              orderNumber: resolvedOrderNumber,
+              createdAt: serverTimestamp(),
+            });
+
+            if (revAmount > 0 && walletSnap && walletSnap.exists()) {
+              const wData = walletSnap.data();
+              transaction.update(walletRef, {
+                balance: Math.max(0, roundMoney(Number(wData.balance || 0) - revAmount)),
+                totalEarned: Math.max(0, roundMoney(Number(wData.totalEarned || 0) - revAmount)),
+                updatedAt: serverTimestamp(),
+              });
+            }
+
+            orderUpdatePayload.commissionCredited = false;
+          }
+        }
+
+        transaction.update(orderRef, orderUpdatePayload);
       });
 
       // Notification
@@ -401,7 +554,7 @@ export const OrderList: React.FC<OrderListProps> = ({ user }) => {
         const prodName = currentOrderData.productName || 'product';
         const formattedStatus = newStatus.replace(/_/g, ' ').toUpperCase();
 
-        if (newStatus === 'delivered') {
+        if (newStatus === 'delivered' && didCreditCommission) {
           await createAppNotification({
             title: `Order #${orderNum} Delivered! ৳${calculatedCommission} Earned`,
             message: `Your order for "${prodName}" was delivered successfully. ৳${calculatedCommission} commission credited to your wallet.`,
@@ -450,12 +603,21 @@ export const OrderList: React.FC<OrderListProps> = ({ user }) => {
     if (orderToCancel.status !== 'pending') return;
     setCancellingOrderId(orderToCancel.id);
     try {
-      const orderRef = doc(db, 'orders', orderToCancel.id);
-      await updateDoc(orderRef, {
-        status: 'cancelled',
-        cancelledBy: user.uid,
-        cancellationReason: 'Cancelled by reseller',
-        updatedAt: serverTimestamp(),
+      await runTransaction(db, async (transaction) => {
+        const orderRef = doc(db, 'orders', orderToCancel.id);
+        const orderSnap = await transaction.get(orderRef);
+        if (!orderSnap.exists()) {
+          throw new Error('Order not found.');
+        }
+        if (orderSnap.data().status !== 'pending') {
+          throw new Error('This order can no longer be cancelled.');
+        }
+        transaction.update(orderRef, {
+          status: 'cancelled',
+          cancelledBy: user.uid,
+          cancellationReason: 'Cancelled by reseller',
+          updatedAt: serverTimestamp(),
+        });
       });
       triggerHaptic('medium');
       showToast('✓ Order cancelled successfully', 'info');

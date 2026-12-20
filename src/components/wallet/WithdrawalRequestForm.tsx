@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { collection, addDoc, doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import React, { useState, useEffect } from 'react';
+import { collection, doc, getDoc, getDocs, query, where, runTransaction, serverTimestamp } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { UserProfile, WithdrawalPaymentMethod } from '../../types';
 import { logAuditAction } from '../../lib/auditLogger';
@@ -58,10 +58,59 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
   const [error, setError] = useState<string>('');
   const [submittedRequestId, setSubmittedRequestId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [pendingTotal, setPendingTotal] = useState<number>(0);
+  const [liveWalletBalance, setLiveWalletBalance] = useState<number | null>(null);
 
-  const numAmount = parseFloat(amount) || 0;
-  const isBalanceExceeded = numAmount > availableBalance;
-  const isBelowMinimum = numAmount > 0 && numAmount < 500;
+  const roundMoney = (val: number): number => Math.round(val * 100) / 100;
+
+  useEffect(() => {
+    let active = true;
+    const loadBalanceAndPending = async () => {
+      try {
+        const [walletSnap, pendingSnap] = await Promise.all([
+          getDoc(doc(db, 'wallets', user.uid)),
+          getDocs(
+            query(
+              collection(db, 'withdrawalRequests'),
+              where('resellerId', '==', user.uid),
+              where('status', '==', 'pending')
+            )
+          ),
+        ]);
+        if (!active) return;
+
+        if (walletSnap.exists()) {
+          setLiveWalletBalance(Number(walletSnap.data().balance || 0));
+        } else {
+          setLiveWalletBalance(availableBalance);
+        }
+
+        let sum = 0;
+        pendingSnap.forEach((d) => {
+          const amt = Number(d.data().amount || 0);
+          if (Number.isFinite(amt) && amt > 0) sum += amt;
+        });
+        setPendingTotal(roundMoney(sum));
+      } catch (err) {
+        console.error('Error loading pending withdrawals:', err);
+      }
+    };
+
+    loadBalanceAndPending();
+    return () => {
+      active = false;
+    };
+  }, [user.uid, availableBalance]);
+
+  const effectiveWalletBalance = liveWalletBalance ?? availableBalance;
+  const effectiveAvailableBalance = Math.max(0, roundMoney(effectiveWalletBalance - pendingTotal));
+
+  const trimmedAmount = amount.trim();
+  const hasValidDecimalFormat = /^\d+(\.\d{1,2})?$/.test(trimmedAmount);
+  const numAmount = Number(trimmedAmount);
+  const isAmountValidNumber = Number.isFinite(numAmount) && numAmount > 0 && hasValidDecimalFormat;
+  const isBalanceExceeded = Number.isFinite(numAmount) && numAmount > effectiveAvailableBalance;
+  const isBelowMinimum = Number.isFinite(numAmount) && numAmount > 0 && numAmount < 500;
 
   const handleMethodChange = (method: WithdrawalPaymentMethod) => {
     setPaymentMethod(method);
@@ -93,16 +142,20 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
 
   const validateInputs = (): boolean => {
     setError('');
-    if (isNaN(numAmount) || numAmount <= 0) {
-      setError('Please enter a valid amount.');
+    if (!isAmountValidNumber) {
+      setError('Enter a positive amount with up to 2 decimal places.');
       return false;
     }
     if (numAmount < 500) {
       setError('Minimum withdrawal requirement is ৳500.');
       return false;
     }
-    if (numAmount > availableBalance) {
-      setError(`Insufficient balance! Available: ৳${availableBalance.toLocaleString()}`);
+    if (numAmount > effectiveAvailableBalance) {
+      if (pendingTotal > 0 && numAmount <= effectiveWalletBalance) {
+        setError('You already have pending withdrawals that use this balance.');
+      } else {
+        setError(`Insufficient balance. Available: ৳${effectiveAvailableBalance.toLocaleString()}`);
+      }
       return false;
     }
     if (!accountDetails.trim()) {
@@ -128,43 +181,81 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
   const handleFinalSubmit = async () => {
     if (!validateInputs()) return;
 
+    const parsedAmount = roundMoney(numAmount);
     setSubmitting(true);
     try {
+      const pendingQuerySnap = await getDocs(
+        query(
+          collection(db, 'withdrawalRequests'),
+          where('resellerId', '==', user.uid),
+          where('status', '==', 'pending')
+        )
+      );
+      const pendingRefs = pendingQuerySnap.docs.map((d) => doc(db, 'withdrawalRequests', d.id));
+
       const randNum = Math.floor(100000 + Math.random() * 900000);
       const generatedRequestId = `WR-${randNum}`;
-
-      const withdrawalData: any = {
-        requestId: generatedRequestId,
-        userId: user.uid,
-        resellerId: user.uid,
-        resellerName: user.fullName || user.email || 'Reseller',
-        resellerShopName: user.shopName || '',
-        amount: numAmount,
-        paymentMethod,
-        accountDetails: accountDetails.trim(),
-        accountHolderName: paymentMethod === 'Bank Transfer' ? accountHolderName.trim() : null,
-        bankName: paymentMethod === 'Bank Transfer' ? bankName.trim() : null,
-        proofUrl: proofFile ? proofFile.url : null,
-        status: 'pending',
-        requestedAt: serverTimestamp(),
-        processedAt: null,
-      };
-
-      const reqRef = await addDoc(collection(db, 'withdrawalRequests'), withdrawalData);
-
+      const reqRef = doc(collection(db, 'withdrawalRequests'));
       const txRef = doc(collection(db, 'transactions'));
-      await setDoc(txRef, {
-        userId: user.uid,
-        resellerId: user.uid,
-        resellerName: user.fullName,
-        resellerShopName: user.shopName || user.fullName,
-        type: 'withdrawal',
-        amount: numAmount,
-        status: 'pending',
-        paymentMethod: paymentMethod === 'bKash' ? 'bkash' : paymentMethod === 'Nagad' ? 'nagad' : paymentMethod === 'Rocket' ? 'rocket' : 'bank_transfer',
-        accountNumber: accountDetails.trim(),
-        withdrawalRequestId: generatedRequestId,
-        createdAt: serverTimestamp(),
+
+      await runTransaction(db, async (transaction) => {
+        const walletRef = doc(db, 'wallets', user.uid);
+        const [walletSnap, ...pendingSnaps] = await Promise.all([
+          transaction.get(walletRef),
+          ...pendingRefs.map((ref) => transaction.get(ref)),
+        ]);
+
+        const walletBalance = walletSnap.exists() ? Number(walletSnap.data().balance || 0) : 0;
+        let currentPendingSum = 0;
+        pendingSnaps.forEach((snap) => {
+          if (snap.exists() && snap.data().status === 'pending') {
+            const amt = Number(snap.data().amount || 0);
+            if (Number.isFinite(amt) && amt > 0) currentPendingSum += amt;
+          }
+        });
+        currentPendingSum = roundMoney(currentPendingSum);
+
+        const freshAvailable = Math.max(0, roundMoney(walletBalance - currentPendingSum));
+        if (parsedAmount > freshAvailable) {
+          if (currentPendingSum > 0 && parsedAmount <= walletBalance) {
+            throw new Error('You already have pending withdrawals that use this balance.');
+          }
+          throw new Error('Insufficient wallet balance.');
+        }
+
+        const withdrawalData: any = {
+          requestId: generatedRequestId,
+          transactionId: txRef.id,
+          userId: user.uid,
+          resellerId: user.uid,
+          resellerName: user.fullName || user.email || 'Reseller',
+          resellerShopName: user.shopName || '',
+          amount: parsedAmount,
+          paymentMethod,
+          accountDetails: accountDetails.trim(),
+          accountHolderName: paymentMethod === 'Bank Transfer' ? accountHolderName.trim() : null,
+          bankName: paymentMethod === 'Bank Transfer' ? bankName.trim() : null,
+          proofUrl: proofFile ? proofFile.url : null,
+          status: 'pending',
+          requestedAt: serverTimestamp(),
+          processedAt: null,
+        };
+
+        transaction.set(reqRef, withdrawalData);
+        transaction.set(txRef, {
+          userId: user.uid,
+          resellerId: user.uid,
+          resellerName: user.fullName,
+          resellerShopName: user.shopName || user.fullName,
+          type: 'withdrawal',
+          amount: parsedAmount,
+          status: 'pending',
+          paymentMethod: paymentMethod === 'bKash' ? 'bkash' : paymentMethod === 'Nagad' ? 'nagad' : paymentMethod === 'Rocket' ? 'rocket' : 'bank_transfer',
+          accountNumber: accountDetails.trim(),
+          withdrawalRequestId: generatedRequestId,
+          withdrawalRequestDocId: reqRef.id,
+          createdAt: serverTimestamp(),
+        });
       });
 
       await logAuditAction(
@@ -173,7 +264,7 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
         user.role,
         'SUBMIT_WITHDRAWAL_REQUEST',
         reqRef.id,
-        `Submitted withdrawal request (${generatedRequestId}) for ৳${numAmount.toLocaleString()} via ${paymentMethod}`
+        `Submitted withdrawal request (${generatedRequestId}) for ৳${parsedAmount.toLocaleString()} via ${paymentMethod}`
       );
 
       setSubmittedRequestId(generatedRequestId);
@@ -302,16 +393,17 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px]">
                 <label className="font-bold text-slate-600 uppercase">Amount (BDT) *</label>
-                <span className="text-slate-400">Available: ৳{availableBalance.toLocaleString()}</span>
+                <span className="text-slate-400">Available: ৳{effectiveAvailableBalance.toLocaleString()}</span>
               </div>
 
               <div className="relative">
                 <span className="absolute left-3 top-1/2 -translate-y-1/2 font-mono font-bold text-slate-400">৳</span>
                 <input
                   type="number"
-                  inputMode="numeric"
+                  inputMode="decimal"
+                  step="0.01"
                   min={500}
-                  max={availableBalance}
+                  max={effectiveAvailableBalance}
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
                   className="w-full h-[36px] pl-7 pr-16 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold text-sm outline-none focus:border-[#0E9AA7]"
@@ -319,7 +411,7 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
                 />
                 <button
                   type="button"
-                  onClick={() => setAmount(Math.max(0, availableBalance).toString())}
+                  onClick={() => setAmount(Math.max(0, effectiveAvailableBalance).toString())}
                   className="absolute right-1.5 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-md bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-bold"
                 >
                   MAX

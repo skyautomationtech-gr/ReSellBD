@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  collection, query, getDocs, doc, runTransaction, updateDoc, serverTimestamp, orderBy 
+  collection, query, where, getDocs, doc, runTransaction, serverTimestamp 
 } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { UserProfile, Wallet, WithdrawalRequest } from '../../types';
@@ -66,45 +66,122 @@ export const AdminWithdrawalManager: React.FC<AdminWithdrawalManagerProps> = ({ 
     }
   };
 
+  const roundMoney = (val: number): number => Math.round(val * 100) / 100;
+
+  const findFallbackWithdrawalTxId = async (reqItem: WithdrawalRequest): Promise<string | null> => {
+    if (
+      typeof reqItem.transactionId === 'string' &&
+      reqItem.transactionId.trim() &&
+      !reqItem.transactionId.startsWith('TXN-')
+    ) {
+      return reqItem.transactionId.trim();
+    }
+    if (!reqItem.requestId) return null;
+    const txSnap = await getDocs(
+      query(
+        collection(db, 'transactions'),
+        where('withdrawalRequestId', '==', reqItem.requestId),
+        where('type', '==', 'withdrawal')
+      )
+    );
+    return txSnap.empty ? null : txSnap.docs[0].id;
+  };
+
   const handleApprove = async (reqItem: WithdrawalRequest) => {
     setProcessingId(reqItem.id);
     setError('');
 
     try {
+      const fallbackTxId = await findFallbackWithdrawalTxId(reqItem);
+      let approvedAmount = 0;
+      let approvedResellerId = '';
+      let approvedRequestId = reqItem.requestId;
+      let approvedResellerName = reqItem.resellerName;
+
       await runTransaction(db, async (transaction) => {
         const reqRef = doc(db, 'withdrawalRequests', reqItem.id);
-        const walletRef = doc(db, 'wallets', reqItem.resellerId);
-
-        const walletSnap = await transaction.get(walletRef);
-        let currentBalance = 0;
-        let totalWithdrawn = 0;
-
-        if (walletSnap.exists()) {
-          const wData = walletSnap.data() as Wallet;
-          currentBalance = wData.balance || 0;
-          totalWithdrawn = wData.totalWithdrawn || 0;
+        const reqSnap = await transaction.get(reqRef);
+        if (!reqSnap.exists()) {
+          throw new Error('This withdrawal request was not found.');
         }
 
-        if (currentBalance < reqItem.amount) {
-          throw new Error(`Reseller balance (৳${currentBalance}) is insufficient for payout of ৳${reqItem.amount}.`);
+        const reqData = reqSnap.data() as WithdrawalRequest;
+        if (reqData.status !== 'pending') {
+          throw new Error('This request was already processed.');
+        }
+
+        const resellerId = String(reqData.resellerId || '').trim();
+        const amount = roundMoney(Number(reqData.amount) || 0);
+        if (!resellerId || !Number.isFinite(amount) || amount <= 0) {
+          throw new Error('Invalid withdrawal request data.');
+        }
+
+        const linkedTxId =
+          typeof reqData.transactionId === 'string' &&
+          reqData.transactionId.trim() &&
+          !reqData.transactionId.startsWith('TXN-')
+            ? reqData.transactionId.trim()
+            : fallbackTxId;
+
+        if (!linkedTxId) {
+          throw new Error('Linked pending transaction not found.');
+        }
+
+        const walletRef = doc(db, 'wallets', resellerId);
+        const linkedTxRef = doc(db, 'transactions', linkedTxId);
+        const [walletSnap, linkedTxSnap] = await Promise.all([
+          transaction.get(walletRef),
+          transaction.get(linkedTxRef),
+        ]);
+
+        if (!linkedTxSnap.exists()) {
+          throw new Error('Linked pending transaction not found.');
+        }
+        if (linkedTxSnap.data().status !== 'pending') {
+          throw new Error('This request was already processed.');
+        }
+
+        const currentBalance = walletSnap.exists() ? Number(walletSnap.data().balance || 0) : 0;
+        const totalWithdrawn = walletSnap.exists() ? Number(walletSnap.data().totalWithdrawn || 0) : 0;
+
+        if (currentBalance < amount) {
+          throw new Error('Insufficient wallet balance.');
         }
 
         // 1. Deduct amount from wallet balance, update totalWithdrawn
-        transaction.set(walletRef, {
-          resellerId: reqItem.resellerId,
-          balance: currentBalance - reqItem.amount,
-          totalWithdrawn: totalWithdrawn + reqItem.amount,
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
+        transaction.set(
+          walletRef,
+          {
+            resellerId,
+            balance: roundMoney(currentBalance - amount),
+            totalWithdrawn: roundMoney(totalWithdrawn + amount),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
 
-        // 2. Update withdrawal request status to completed
-        const txId = `TXN-${Math.floor(100000 + Math.random() * 900000)}`;
+        // 2. Mark withdrawal request approved (preserve linked transactionId)
         transaction.update(reqRef, {
-          status: 'completed',
+          status: 'approved',
+          approvedBy: user.uid,
+          approvedAt: serverTimestamp(),
           processedAt: serverTimestamp(),
-          transactionId: txId,
-          notes: 'Approved & processed by admin',
+          transactionId: linkedTxRef.id,
+          notes: 'Approved by admin',
         });
+
+        // 3. Mark linked transaction approved in the same transaction
+        transaction.update(linkedTxRef, {
+          status: 'approved',
+          approvedBy: user.uid,
+          approvedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        approvedAmount = amount;
+        approvedResellerId = resellerId;
+        approvedRequestId = reqData.requestId || reqItem.requestId;
+        approvedResellerName = reqData.resellerName || reqItem.resellerName;
       });
 
       // Audit Log
@@ -114,20 +191,20 @@ export const AdminWithdrawalManager: React.FC<AdminWithdrawalManagerProps> = ({ 
         user.role,
         'APPROVE_WITHDRAWAL_REQUEST',
         reqItem.id,
-        `Approved withdrawal request ${reqItem.requestId} for ৳${reqItem.amount} to ${reqItem.resellerName}`
+        `Approved withdrawal request ${approvedRequestId} for ৳${approvedAmount} to ${approvedResellerName}`
       );
 
       // Notify Reseller
       try {
         await createAppNotification({
-          title: `Withdrawal Approved! ৳${reqItem.amount} 💸`,
-          message: `Your withdrawal request #${reqItem.requestId} (৳${reqItem.amount}) was approved and processed to your account.`,
+          title: `Withdrawal Approved! ৳${approvedAmount} 💸`,
+          message: `Your withdrawal request #${approvedRequestId} (৳${approvedAmount}) was approved and processed to your account.`,
           type: 'payout',
           targetAudience: 'reseller',
-          targetResellerId: reqItem.resellerId,
+          targetResellerId: approvedResellerId,
           metadata: {
             requestId: reqItem.id,
-            amount: reqItem.amount,
+            amount: approvedAmount,
             type: 'payout',
           },
           priority: 'high',
@@ -147,7 +224,8 @@ export const AdminWithdrawalManager: React.FC<AdminWithdrawalManagerProps> = ({ 
 
   const handleConfirmReject = async () => {
     if (!selectedReqToReject) return;
-    if (!rejectionNotes.trim()) {
+    const trimmedReason = rejectionNotes.trim();
+    if (!trimmedReason) {
       setError('Please provide a reason for rejecting the withdrawal request.');
       return;
     }
@@ -156,11 +234,64 @@ export const AdminWithdrawalManager: React.FC<AdminWithdrawalManagerProps> = ({ 
     setError('');
 
     try {
-      const reqRef = doc(db, 'withdrawalRequests', selectedReqToReject.id);
-      await updateDoc(reqRef, {
-        status: 'rejected',
-        processedAt: serverTimestamp(),
-        notes: rejectionNotes.trim(),
+      const targetReq = selectedReqToReject;
+      const fallbackTxId = await findFallbackWithdrawalTxId(targetReq);
+      let rejectedAmount = targetReq.amount;
+      let rejectedResellerId = targetReq.resellerId;
+      let rejectedRequestId = targetReq.requestId;
+
+      await runTransaction(db, async (transaction) => {
+        const reqRef = doc(db, 'withdrawalRequests', targetReq.id);
+        const reqSnap = await transaction.get(reqRef);
+        if (!reqSnap.exists()) {
+          throw new Error('This withdrawal request was not found.');
+        }
+
+        const reqData = reqSnap.data() as WithdrawalRequest;
+        if (reqData.status !== 'pending') {
+          throw new Error('This request was already processed.');
+        }
+
+        const linkedTxId =
+          typeof reqData.transactionId === 'string' &&
+          reqData.transactionId.trim() &&
+          !reqData.transactionId.startsWith('TXN-')
+            ? reqData.transactionId.trim()
+            : fallbackTxId;
+
+        if (!linkedTxId) {
+          throw new Error('Linked pending transaction not found.');
+        }
+
+        const linkedTxRef = doc(db, 'transactions', linkedTxId);
+        const linkedTxSnap = await transaction.get(linkedTxRef);
+        if (!linkedTxSnap.exists()) {
+          throw new Error('Linked pending transaction not found.');
+        }
+        if (linkedTxSnap.data().status !== 'pending') {
+          throw new Error('This request was already processed.');
+        }
+
+        transaction.update(reqRef, {
+          status: 'rejected',
+          rejectedBy: user.uid,
+          rejectedAt: serverTimestamp(),
+          processedAt: serverTimestamp(),
+          reason: trimmedReason,
+          notes: trimmedReason,
+        });
+
+        transaction.update(linkedTxRef, {
+          status: 'rejected',
+          rejectedBy: user.uid,
+          rejectedAt: serverTimestamp(),
+          rejectReason: trimmedReason,
+          updatedAt: serverTimestamp(),
+        });
+
+        rejectedAmount = Number(reqData.amount) || targetReq.amount;
+        rejectedResellerId = reqData.resellerId || targetReq.resellerId;
+        rejectedRequestId = reqData.requestId || targetReq.requestId;
       });
 
       // Audit Log
@@ -169,21 +300,21 @@ export const AdminWithdrawalManager: React.FC<AdminWithdrawalManagerProps> = ({ 
         user.fullName,
         user.role,
         'REJECT_WITHDRAWAL_REQUEST',
-        selectedReqToReject.id,
-        `Rejected withdrawal request ${selectedReqToReject.requestId} for ৳${selectedReqToReject.amount}. Reason: ${rejectionNotes.trim()}`
+        targetReq.id,
+        `Rejected withdrawal request ${rejectedRequestId} for ৳${rejectedAmount}. Reason: ${trimmedReason}`
       );
 
       // Notify Reseller
       try {
         await createAppNotification({
           title: `Withdrawal Request Rejected ❌`,
-          message: `Your withdrawal request #${selectedReqToReject.requestId} (৳${selectedReqToReject.amount}) was declined. Reason: ${rejectionNotes.trim()}`,
+          message: `Your withdrawal request #${rejectedRequestId} (৳${rejectedAmount}) was declined. Reason: ${trimmedReason}`,
           type: 'payout',
           targetAudience: 'reseller',
-          targetResellerId: selectedReqToReject.resellerId,
+          targetResellerId: rejectedResellerId,
           metadata: {
-            requestId: selectedReqToReject.id,
-            amount: selectedReqToReject.amount,
+            requestId: targetReq.id,
+            amount: rejectedAmount,
             type: 'payout',
           },
           priority: 'normal',

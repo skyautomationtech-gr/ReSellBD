@@ -505,6 +505,76 @@ export const WalletView: React.FC<WalletViewProps> = ({ user }) => {
     }
   };
 
+  // Admin deposit approval / rejection (atomic transaction)
+  const handleDepositDecision = async (tx: WalletTransaction, decision: 'approved' | 'rejected') => {
+    triggerHaptic('light');
+    setProcessingTxId(tx.id);
+    setActionError('');
+    try {
+      await runTransaction(db, async (transaction) => {
+        const txRef = doc(db, 'transactions', tx.id);
+        const txSnap = await transaction.get(txRef);
+        if (!txSnap.exists() || txSnap.data().status !== 'pending') {
+          throw new Error('This request was already processed.');
+        }
+
+        const txData = txSnap.data();
+        if (txData.type !== 'deposit') {
+          throw new Error('This request is not a deposit.');
+        }
+
+        const resellerId = String(txData.resellerId || '').trim();
+        const depositAmt = Math.round((Number(txData.amount) || 0) * 100) / 100;
+        if (!resellerId || !Number.isFinite(depositAmt) || depositAmt <= 0) {
+          throw new Error('Invalid deposit request data.');
+        }
+
+        if (decision === 'approved') {
+          const walletRef = doc(db, 'wallets', resellerId);
+          const walletSnap = await transaction.get(walletRef);
+          const currentBalance = walletSnap.exists() ? Number(walletSnap.data().balance || 0) : 0;
+          const nextBalance = Math.round((currentBalance + depositAmt) * 100) / 100;
+
+          if (walletSnap.exists()) {
+            transaction.update(walletRef, {
+              balance: nextBalance,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            transaction.set(walletRef, {
+              resellerId,
+              balance: nextBalance,
+              totalEarned: 0,
+              totalWithdrawn: 0,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          transaction.update(txRef, {
+            status: 'approved',
+            approvedBy: user.uid,
+            approvedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          transaction.update(txRef, {
+            status: 'rejected',
+            rejectedBy: user.uid,
+            rejectedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+
+      showToast(decision === 'approved' ? 'Deposit approved.' : 'Deposit rejected.', decision === 'approved' ? 'success' : 'info');
+      fetchWalletData();
+    } catch (err: any) {
+      setActionError(err?.message || 'Could not process deposit request.');
+    } finally {
+      setProcessingTxId(null);
+    }
+  };
+
   // Payout updates are handled by ChangeRequestModal -> Super Admin review
 
   // Share Receipt function using navigator.share or copy fallback
@@ -1260,26 +1330,18 @@ export const WalletView: React.FC<WalletViewProps> = ({ user }) => {
                     <div className="flex items-center gap-2 shrink-0">
                       <span className="font-mono font-extrabold text-emerald-600 text-xs">৳{tx.amount}</span>
                       <button
-                        onClick={() => {
-                          triggerHaptic('light');
-                          setProcessingTxId(tx.id);
-                          runTransaction(db, async (transaction) => {
-                            const txRef = doc(db, 'transactions', tx.id);
-                            const walletRef = doc(db, 'wallets', tx.resellerId);
-                            const walletSnap = await transaction.get(walletRef);
-                            let balance = 0;
-                            if (walletSnap.exists()) balance = walletSnap.data().balance || 0;
-                            transaction.set(walletRef, { resellerId: tx.resellerId, balance: balance + tx.amount, updatedAt: serverTimestamp() }, { merge: true });
-                            transaction.update(txRef, { status: 'approved', updatedAt: serverTimestamp() });
-                          }).then(() => {
-                            showToast('✓ Deposit approved', 'success');
-                            fetchWalletData();
-                          }).catch((e) => setActionError(e.message)).finally(() => setProcessingTxId(null));
-                        }}
+                        onClick={() => handleDepositDecision(tx, 'approved')}
                         disabled={processingTxId === tx.id}
-                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer"
+                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-[11px] rounded-lg transition-colors cursor-pointer"
                       >
                         Approve
+                      </button>
+                      <button
+                        onClick={() => handleDepositDecision(tx, 'rejected')}
+                        disabled={processingTxId === tx.id}
+                        className="px-2.5 py-1 bg-rose-100 hover:bg-rose-200 disabled:opacity-50 text-rose-700 font-bold text-[11px] rounded-lg transition-colors cursor-pointer"
+                      >
+                        Reject
                       </button>
                     </div>
                   </div>
