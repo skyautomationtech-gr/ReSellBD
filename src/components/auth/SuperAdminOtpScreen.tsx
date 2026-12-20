@@ -109,7 +109,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
     };
   }, [isLocked, lockoutRemaining]);
 
-  // Send / Resend OTP strictly via Cloud Function 'startSuperAdminLogin'
+  // Send / Resend OTP via POST /api/otp/super-admin/start
   const sendOtpCode = async () => {
     if (isLocked || isSending) return;
     setIsSending(true);
@@ -128,13 +128,19 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
       }, 120);
     } catch (err: any) {
       const formatted = formatOtpErrorMessage(err, 'send');
+      const retryAfter =
+        typeof err?.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0
+          ? Math.ceil(err.retryAfterSeconds)
+          : formatted.retryAfterSeconds;
+
       if (formatted.isCooldown || err?.isCooldown) {
-        setCooldown(err?.cooldownSeconds || formatted.cooldownSeconds || SUPER_ADMIN_OTP_RESEND_COOLDOWN_SECONDS);
+        setCooldown(retryAfter || err?.cooldownSeconds || formatted.cooldownSeconds || SUPER_ADMIN_OTP_RESEND_COOLDOWN_SECONDS);
         setErrorMessage(formatted.message);
         return;
       }
 
       if (formatted.isLocked || err?.isLocked) {
+        if (retryAfter) setCooldown(retryAfter);
         handleLockoutTrigger();
         return;
       }
@@ -201,7 +207,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
     }
   };
 
-  // Execute verification strictly via Cloud Function 'verifySuperAdminOtp'
+  // Execute verification via POST /api/otp/super-admin/verify
   const executeVerification = async (codeToVerify?: string) => {
     const code = (codeToVerify || digits.join('')).trim();
     if (code.length !== 6 || isVerifying || isLocked) return;

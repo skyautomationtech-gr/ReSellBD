@@ -1,8 +1,6 @@
-import { httpsCallable } from 'firebase/functions';
 import { User } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { functions, db, auth } from './firebase';
-import { formatOtpErrorMessage } from './emailOtpService';
+import { auth } from './firebase';
+import { formatOtpErrorMessage, postOtpJson } from './emailOtpService';
 import { OTP_REQUIRED_ROLES } from '../config/authSecurity';
 
 export interface StartSuperAdminLoginResponse {
@@ -22,7 +20,7 @@ export interface VerifySuperAdminOtpResponse {
 
 /**
  * Checks whether the current user is required to undergo 2-Step OTP,
- * and if their Firebase Auth custom claim or active Firestore adminSessions doc is valid.
+ * and verifies their Firebase ID token custom claims (otpSession & otpExpiresAt).
  */
 export async function checkSuperAdminOtpStatus(
   firebaseUser: User | null,
@@ -44,10 +42,11 @@ export async function checkSuperAdminOtpStatus(
   const now = Date.now();
 
   try {
-    // 1. Check Firebase ID token custom claims set by verifySuperAdminOtp Cloud Function
     const tokenResult = await firebaseUser.getIdTokenResult(false);
     const claims = tokenResult.claims;
-    const otpSession = claims.otpSession as string | undefined;
+    const otpSession = typeof claims.otpSession === 'string' && claims.otpSession.length > 0
+      ? claims.otpSession
+      : undefined;
     const otpExpiresAt = Number(claims.otpExpiresAt || 0);
 
     if (otpSession && otpExpiresAt > now) {
@@ -57,21 +56,6 @@ export async function checkSuperAdminOtpStatus(
         expiresAt: otpExpiresAt,
       };
     }
-
-    // 2. Check active Firestore adminSessions document written by verifySuperAdminOtp Cloud Function
-    try {
-      const sessionDocSnap = await getDoc(doc(db, 'adminSessions', firebaseUser.uid));
-      if (sessionDocSnap.exists()) {
-        const sData = sessionDocSnap.data();
-        if (sData.verified && sData.expiresAt && sData.expiresAt > now) {
-          return {
-            isRequired: true,
-            isVerified: true,
-            expiresAt: sData.expiresAt,
-          };
-        }
-      }
-    } catch (_) {}
 
     return {
       isRequired: true,
@@ -84,76 +68,103 @@ export async function checkSuperAdminOtpStatus(
   }
 }
 
+async function getBearerToken(): Promise<string> {
+  if (!auth.currentUser) {
+    const err: any = new Error('Please sign in again.');
+    err.code = 'invalid_request';
+    throw err;
+  }
+  return auth.currentUser.getIdToken();
+}
+
 /**
- * Initiates the 2-step Super Admin login flow strictly via Firebase Cloud Function
- * 'startSuperAdminLogin' in region 'asia-south1'.
+ * Initiates the 2-step Super Admin login flow via POST /api/otp/super-admin/start.
  */
 export async function startSuperAdminLoginCall(email?: string): Promise<StartSuperAdminLoginResponse> {
   const cleanEmail = String(email || auth.currentUser?.email || '').trim().toLowerCase();
 
   try {
-    const startCallable = httpsCallable<{ email?: string }, StartSuperAdminLoginResponse>(
-      functions,
-      'startSuperAdminLogin'
-    );
-    const result = await startCallable({ email: cleanEmail });
-    if (result.data && result.data.success) {
-      return result.data;
-    }
-    throw new Error('Could not send the code. Please try again.');
-  } catch (fnErr: any) {
-    const formatted = formatOtpErrorMessage(fnErr, 'send');
+    const idToken = await getBearerToken();
+    const data = await postOtpJson<{
+      ok: true;
+      expiresInSeconds?: number;
+      cooldownSeconds?: number;
+    }>('/api/otp/super-admin/start', {}, idToken);
+
+    return {
+      success: true,
+      message: 'Code sent.',
+      email: cleanEmail,
+      expiresInSeconds: data.expiresInSeconds,
+      cooldownSeconds: data.cooldownSeconds,
+    };
+  } catch (err: any) {
+    const formatted = formatOtpErrorMessage(err, 'send');
     const customErr: any = new Error(formatted.message);
     customErr.isLocked = formatted.isLocked;
     customErr.isCooldown = formatted.isCooldown;
     customErr.cooldownSeconds = formatted.cooldownSeconds;
+    customErr.retryAfterSeconds = formatted.retryAfterSeconds;
+    customErr.attemptsLeft = formatted.attemptsLeft;
     customErr.code = formatted.code;
     throw customErr;
   }
 }
 
 /**
- * Verifies the 6-digit Super Admin OTP strictly via Firebase Cloud Function
- * 'verifySuperAdminOtp' in region 'asia-south1'.
+ * Verifies the 6-digit Super Admin OTP via POST /api/otp/super-admin/verify,
+ * then refreshes the ID token so the new custom claims arrive immediately.
  */
 export async function verifySuperAdminOtpCall(
   code: string,
-  email?: string
+  _email?: string
 ): Promise<VerifySuperAdminOtpResponse> {
   const cleanCode = String(code || '').trim();
-  const cleanEmail = String(email || auth.currentUser?.email || '').trim().toLowerCase();
 
   if (!/^\d{6}$/.test(cleanCode)) {
-    throw new Error('Please enter the full 6-digit code.');
+    const err: any = new Error('Please enter the full 6-digit code.');
+    err.code = 'invalid_request';
+    throw err;
   }
 
   try {
-    const verifyCallable = httpsCallable<{ code: string; email?: string }, VerifySuperAdminOtpResponse>(
-      functions,
-      'verifySuperAdminOtp'
-    );
-    const result = await verifyCallable({ code: cleanCode, email: cleanEmail });
-    if (result.data && result.data.verified) {
+    const idToken = await getBearerToken();
+    const data = await postOtpJson<{
+      ok: true;
+      verified: true;
+      expiresAt: number;
+    }>('/api/otp/super-admin/verify', { code: cleanCode }, idToken);
+
+    if (data.verified) {
       if (auth.currentUser) {
         await auth.currentUser.getIdToken(true).catch(() => {});
       }
-      return result.data;
+      return {
+        success: true,
+        verified: true,
+        expiresAt: data.expiresAt,
+        message: 'Verification complete.',
+      };
     }
-    throw new Error('Could not verify the code. Please try again.');
-  } catch (fnErr: any) {
-    const formatted = formatOtpErrorMessage(fnErr, 'verify');
+
+    const fallback: any = new Error('Something went wrong. Please try again.');
+    fallback.code = 'server';
+    throw fallback;
+  } catch (err: any) {
+    const formatted = formatOtpErrorMessage(err, 'verify');
     const customErr: any = new Error(formatted.message);
     customErr.isWrongCode = formatted.isWrongCode;
     customErr.attemptsLeft = formatted.attemptsLeft;
     customErr.isLocked = formatted.isLocked;
+    customErr.retryAfterSeconds = formatted.retryAfterSeconds;
     customErr.code = formatted.code;
     throw customErr;
   }
 }
 
 /**
- * Clears the Super Admin OTP session strictly via Firebase Cloud Function
- * 'clearSuperAdminOtpSession' in region 'asia-south1'.
+ * Clears the Super Admin OTP session via POST /api/otp/super-admin/clear.
+ * Failures are ignored so sign-out always completes.
  */
 export async function clearSuperAdminOtpSessionCall(email?: string): Promise<void> {
   const cleanEmail = String(email || auth.currentUser?.email || '').trim().toLowerCase();
@@ -165,12 +176,11 @@ export async function clearSuperAdminOtpSessionCall(email?: string): Promise<voi
   }
 
   try {
-    const clearCallable = httpsCallable<{ email?: string }, { success: boolean }>(
-      functions,
-      'clearSuperAdminOtpSession'
-    );
-    await clearCallable({ email: cleanEmail });
-  } catch (err) {
-    console.warn('[superAdminAuth] Could not clear OTP session:', (err as any)?.code || 'unknown');
+    if (!auth.currentUser) return;
+    const idToken = await auth.currentUser.getIdToken().catch(() => '');
+    if (!idToken) return;
+    await postOtpJson<{ ok: true }>('/api/otp/super-admin/clear', {}, idToken);
+  } catch {
+    // Ignore failures so sign-out always proceeds
   }
 }

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './lib/firebase';
 import { UserProfile } from './types';
 import { LoginForm } from './components/auth/LoginForm';
@@ -806,12 +806,7 @@ function AppContent() {
     if (userProfile) {
       safeSessionRemove(`sky_app_unlocked_${userProfile.uid}`);
       if (OTP_REQUIRED_ROLES.includes(userProfile.role as any)) {
-        clearSuperAdminOtpSessionCall(userProfile.email).catch((e) => console.warn(e));
-        try {
-          await deleteDoc(doc(db, 'adminSessions', userProfile.uid));
-        } catch (e) {
-          console.warn('Could not clear adminSessions on logout:', e);
-        }
+        await clearSuperAdminOtpSessionCall(userProfile.email).catch(() => {});
       }
     }
     approvedSessionUidRef.current = null;

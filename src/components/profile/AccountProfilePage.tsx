@@ -601,7 +601,14 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
       setOtpDigits(['', '', '', '', '', '']);
       window.setTimeout(() => otpRefs.current[0]?.focus(), 80);
     } catch (err: any) {
-      const formatted = formatOtpErrorMessage(err);
+      const formatted = formatOtpErrorMessage(err, 'send');
+      const retryAfter =
+        typeof err?.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0
+          ? Math.ceil(err.retryAfterSeconds)
+          : formatted.retryAfterSeconds;
+      if (formatted.isCooldown || err?.isCooldown || retryAfter) {
+        setOtpCooldown(retryAfter || formatted.cooldownSeconds || 60);
+      }
       setOtpError(formatted.message);
     } finally {
       setOtpSending(false);

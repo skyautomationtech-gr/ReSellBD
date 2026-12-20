@@ -158,16 +158,23 @@ export const OtpVerificationInput: React.FC<OtpVerificationInputProps> = ({
       }, prefersReducedMotion ? 20 : 180);
     } catch (err: any) {
       console.error('[OtpVerificationInput] Send error:', err);
-      const formatted = formatOtpErrorMessage(err);
+      const formatted = formatOtpErrorMessage(err, 'send');
       setErrorMessage(formatted.message);
+
+      const retryAfter =
+        typeof err?.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0
+          ? Math.ceil(err.retryAfterSeconds)
+          : formatted.retryAfterSeconds;
+      if (formatted.isCooldown || err?.isCooldown || retryAfter) {
+        setCooldown(retryAfter || formatted.cooldownSeconds || 60);
+      }
 
       if (formatted.isLocked || err?.isLocked) {
         setIsLocked(true);
         setRetryAction(null);
       } else if (
         formatted.code === 'network' ||
-        formatted.code === 'internal' ||
-        formatted.code === 'unavailable'
+        formatted.code === 'server'
       ) {
         setRetryAction('send');
       } else {
