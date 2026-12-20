@@ -22,6 +22,7 @@ import { AnimatedCounter } from '../common/AnimatedCounter';
 import { resetAppScroll } from '../../utils/scrollToTop';
 import { formatResellerId } from '../../lib/resellerIdHelper';
 import { getResellerNoticeQueries } from '../../lib/notificationHelper';
+import { getResellerNoticeQueries } from '../../lib/notificationHelper';
 import {
   getResolvedNotificationPrefs,
   NOTIFICATION_PREFS_EVENT,

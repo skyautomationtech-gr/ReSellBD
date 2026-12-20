@@ -1,19 +1,12 @@
-import { httpsCallable } from 'firebase/functions';
 import {
   addDoc,
   collection,
   doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
-  runTransaction,
   serverTimestamp,
   updateDoc,
-  where,
 } from 'firebase/firestore';
 import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from 'firebase/auth';
-import { auth, db, functions } from './firebase';
+import { auth, db } from './firebase';
 import { getApiBaseUrl } from './emailOtpService';
 
 export interface AdminPermissionDef {
@@ -134,30 +127,42 @@ export interface CreateAdminResponse {
 }
 
 /**
- * Generate a cryptographically secure 12-character temporary password
- * with uppercase, lowercase, numbers, and symbols.
+ * Generates a cryptographically strong 14-character temporary password in the browser
+ * (used only for client-side password strength helpers; admin creation passwords are
+ * always generated on the server).
  */
 export function generateSecurePassword(): string {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const lower = 'abcdefghijkmnpqrstuvwxyz';
   const numbers = '23456789';
   const symbols = '!@#$%^&*()_+-=';
+  const allChars = upper + lower + numbers + symbols;
 
-  // Ensure at least 1 of each required class
-  let pwd = [
-    upper[Math.floor(Math.random() * upper.length)],
-    lower[Math.floor(Math.random() * lower.length)],
-    numbers[Math.floor(Math.random() * numbers.length)],
-    symbols[Math.floor(Math.random() * symbols.length)],
+  const getIndex = (max: number): number => {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return arr[0] % max;
+  };
+
+  const pwd: string[] = [
+    upper[getIndex(upper.length)],
+    lower[getIndex(lower.length)],
+    numbers[getIndex(numbers.length)],
+    symbols[getIndex(symbols.length)],
   ];
 
-  const allChars = upper + lower + numbers + symbols;
-  for (let i = 4; i < 12; i++) {
-    pwd.push(allChars[Math.floor(Math.random() * allChars.length)]);
+  for (let i = 4; i < 14; i++) {
+    pwd.push(allChars[getIndex(allChars.length)]);
   }
 
-  // Shuffle array
-  return pwd.sort(() => 0.5 - Math.random()).join('');
+  for (let i = pwd.length - 1; i > 0; i--) {
+    const j = getIndex(i + 1);
+    const tmp = pwd[i];
+    pwd[i] = pwd[j];
+    pwd[j] = tmp;
+  }
+
+  return pwd.join('');
 }
 
 export interface PasswordStrengthResult {
@@ -197,31 +202,22 @@ export function evaluatePasswordStrength(password: string): PasswordStrengthResu
   return { score: 4, label: 'Strong (শক্তিশালী)', color: '#3DD055', hasUpper, hasLower, hasNumber, hasSymbol, hasMinLength, isValid };
 }
 
-function isCloudFunctionUnavailableError(err: any): boolean {
-  const code = String(err?.code || '').toLowerCase();
-  const msg = String(err?.message || '').toLowerCase();
-  return (
-    code.includes('not-found') ||
-    code.includes('internal') ||
-    code.includes('unavailable') ||
-    msg === 'internal' ||
-    msg.includes('cors') ||
-    msg.includes('failed to fetch') ||
-    msg.includes('network')
-  );
-}
-
-async function fetchAdminApi(
+async function postAdminRoute<T = any>(
   endpoint: string,
   payload: Record<string, any>
-): Promise<Response> {
+): Promise<T> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in as Super Admin to continue.');
+  }
+
   const sendOnce = async (forceRefresh: boolean): Promise<Response> => {
-    const idToken = auth.currentUser ? await auth.currentUser.getIdToken(forceRefresh) : '';
+    const idToken = await currentUser.getIdToken(forceRefresh);
     return fetch(`${getApiBaseUrl()}${endpoint}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        Authorization: `Bearer ${idToken}`,
       },
       credentials: 'same-origin',
       body: JSON.stringify(payload),
@@ -229,256 +225,110 @@ async function fetchAdminApi(
   };
 
   let res = await sendOnce(false);
-  if (res.status === 401 && auth.currentUser) {
+  if (res.status === 401) {
     res = await sendOnce(true);
   }
-  return res;
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Unexpected server response. Please try again.');
+  }
+
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || 'Request failed. Please try again.');
+  }
+
+  return data as T;
 }
 
 /**
- * Creates an admin account cleanly on Spark Free Plan + Vercel Free Plan
- * via /api/admin-create (Firebase Auth REST signUp + Welcome Email) + Firestore write,
- * falling back to Cloud Function 'createAdmin' only if /api/admin-create is missing (404 non-JSON).
+ * Creates a new admin account via POST /api/admin/create.
+ * Temporary password is always generated on the server and emailed — never stored or returned.
  */
 export async function createAdminCall(payload: CreateAdminPayload): Promise<CreateAdminResponse> {
-  const caller = auth.currentUser;
-  if (!caller) {
-    throw new Error('অ্যাডমিন তৈরি করতে সুপার অ্যাডমিন হিসেবে সাইন-ইন থাকতে হবে। (Sign-in required.)');
-  }
-
   const cleanEmail = String(payload.email || '').trim().toLowerCase();
   const cleanName = String(payload.fullName || '').trim();
   const cleanMobile = String(payload.mobile || '').trim();
 
-  // 1. Pre-check existing user & active admin limit before creating Auth account
-  const existingFsSnap = await getDocs(
-    query(collection(db, 'users'), where('email', '==', cleanEmail), limit(1))
-  );
-  if (!existingFsSnap.empty) {
-    throw new Error('এই ইমেইল দিয়ে ইতিমধ্যে একটি অ্যাকাউন্ট রয়েছে। (An account with this email already exists.)');
-  }
-
-  const adminsSnap = await getDocs(query(collection(db, 'users'), where('role', '==', 'admin')));
-  let activeAdminCount = 0;
-  adminsSnap.forEach((d) => {
-    if (d.data()?.status !== 'deleted') activeAdminCount++;
+  const data = await postAdminRoute<{
+    ok: true;
+    uid: string;
+    adminId: string;
+    email: string;
+    fullName: string;
+    message: string;
+  }>('/api/admin/create', {
+    name: cleanName,
+    fullName: cleanName,
+    email: cleanEmail,
+    mobile: cleanMobile,
+    permissions: payload.permissions,
+    ...(payload.profilePhotoUrl ? { profilePhotoUrl: payload.profilePhotoUrl.trim() } : {}),
+    ...(payload.internalNote ? { internalNote: payload.internalNote.trim() } : {}),
   });
-  if (activeAdminCount >= 10) {
-    throw new Error('সর্বোচ্চ ১০ জন সক্রিয় অ্যাডমিন অনুমোদিত। (Maximum 10 active admins allowed.)');
-  }
-
-  // Compute Admin ID hint for welcome email
-  let adminIdHint = 'ADM-0001';
-  try {
-    const counterSnap = await getDoc(doc(db, 'counters', 'adminId'));
-    if (counterSnap.exists()) {
-      const nextNum = Number(counterSnap.data()?.lastCount || 0) + 1;
-      adminIdHint = `ADM-${String(nextNum).padStart(4, '0')}`;
-    }
-  } catch {
-    // Ignore read error
-  }
-
-  // 2. Call stateless /api/admin-create (Free Plan compatible)
-  let shouldFallbackToCloudFunction = false;
-  let createdUid = '';
-  let sanitizedPermissions = payload.permissions;
-  let emailSent = false;
-
-  try {
-    const response = await fetchAdminApi('/api/admin-create', {
-      ...payload,
-      fullName: cleanName,
-      email: cleanEmail,
-      mobile: cleanMobile,
-      adminIdHint,
-    });
-
-    const contentType = response.headers.get('content-type') || '';
-    if (response.status === 404 && !contentType.includes('application/json')) {
-      shouldFallbackToCloudFunction = true;
-    } else if (!contentType.includes('application/json')) {
-      throw new Error('সার্ভার রেসপন্স সঠিক নয়। কিছুক্ষণ পর আবার চেষ্টা করুন। (Unexpected server response.)');
-    } else {
-      const data = await response.json();
-      if (!response.ok || !data?.success || !data?.uid) {
-        throw new Error(data?.error || 'অ্যাডমিন অ্যাকাউন্ট তৈরি করতে ব্যর্থ হয়েছে। (Failed to create admin account.)');
-      }
-      createdUid = String(data.uid);
-      if (Array.isArray(data.permissions) && data.permissions.length > 0) {
-        sanitizedPermissions = data.permissions;
-      }
-      emailSent = !!data.emailSent;
-    }
-  } catch (apiErr: any) {
-    if (shouldFallbackToCloudFunction || apiErr?.message?.includes('Failed to fetch')) {
-      shouldFallbackToCloudFunction = true;
-    } else {
-      throw apiErr;
-    }
-  }
-
-  if (shouldFallbackToCloudFunction) {
-    try {
-      const fn = httpsCallable<CreateAdminPayload, CreateAdminResponse>(functions, 'createAdmin');
-      const res = await fn(payload);
-      if (res.data && res.data.success) {
-        return res.data;
-      }
-      throw new Error('Failed to create admin account.');
-    } catch (fnErr: any) {
-      console.error('[adminManagementService] Cloud Function createAdmin error:', fnErr);
-      if (isCloudFunctionUnavailableError(fnErr)) {
-        throw new Error('সার্ভার সংযোগ পাওয়া যায়নি। ইন্টারনেট বা সার্ভার চেক করে আবার চেষ্টা করুন।');
-      }
-      const msg = fnErr?.details || fnErr?.message || 'অ্যাডমিন অ্যাকাউন্ট তৈরি করতে ব্যর্থ হয়েছে।';
-      throw new Error(msg);
-    }
-  }
-
-  // 3. Persist Admin profile + sequential ADM-XXXX counter in Firestore
-  let assignedAdminId = adminIdHint;
-  await runTransaction(db, async (t) => {
-    const counterRef = doc(db, 'counters', 'adminId');
-    const counterSnap = await t.get(counterRef);
-    let nextCount = 1;
-    if (counterSnap.exists()) {
-      nextCount = Number(counterSnap.data()?.lastCount || 0) + 1;
-    }
-    assignedAdminId = `ADM-${String(nextCount).padStart(4, '0')}`;
-
-    t.set(
-      counterRef,
-      {
-        lastCount: nextCount,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
-
-    t.set(doc(db, 'users', createdUid), {
-      uid: createdUid,
-      adminId: assignedAdminId,
-      fullName: cleanName,
-      email: cleanEmail,
-      mobile: cleanMobile,
-      role: 'admin',
-      status: 'approved',
-      permissions: sanitizedPermissions,
-      createdBy: caller.uid,
-      createdByName: caller.displayName || 'Super Admin',
-      mustChangePassword: true,
-      emailVerified: false,
-      profilePhotoUrl: payload.profilePhotoUrl?.trim() || '',
-      internalNote: payload.internalNote?.trim() || '',
-      shopName: 'ReSellBD HQ',
-      division: 'Dhaka',
-      district: 'Dhaka',
-      upazila: 'Tejgaon',
-      address: 'Headquarters, Dhaka',
-      createdAt: serverTimestamp(),
-    });
-  });
-
-  await addDoc(collection(db, 'auditLogs'), {
-    action: 'admin_created',
-    actorUid: caller.uid,
-    actorEmail: caller.email || '',
-    targetUid: createdUid,
-    targetEmail: cleanEmail,
-    adminId: assignedAdminId,
-    permissions: sanitizedPermissions,
-    timestamp: serverTimestamp(),
-  }).catch(() => {});
 
   return {
     success: true,
-    adminId: assignedAdminId,
-    uid: createdUid,
-    email: cleanEmail,
-    fullName: cleanName,
-    message: emailSent
-      ? `Admin account (${assignedAdminId}) created for ${cleanName} & welcome email sent.`
-      : `Admin account (${assignedAdminId}) created for ${cleanName}. Please share the temporary password privately.`,
+    adminId: data.adminId,
+    uid: data.uid,
+    email: data.email,
+    fullName: data.fullName,
+    message: data.message,
   };
 }
 
 /**
- * Resends the welcome & password setup email (Free Plan /api/admin-resend-welcome + Cloud Function fallback)
+ * Generates a new temporary password on the server and resends the welcome email
+ * via POST /api/admin/resend-welcome.
  */
-export async function resendAdminWelcomeEmailCall(adminUid: string): Promise<{ success: boolean; message: string }> {
-  try {
-    const targetSnap = await getDoc(doc(db, 'users', adminUid));
-    if (!targetSnap.exists()) {
-      throw new Error('অ্যাডমিন প্রোফাইল পাওয়া যায়নি। (Admin profile not found.)');
-    }
-    const targetData = targetSnap.data() || {};
+export async function resendAdminWelcomeEmailCall(
+  adminUid: string
+): Promise<{ success: boolean; message: string }> {
+  const data = await postAdminRoute<{ ok: true; message: string }>('/api/admin/resend-welcome', {
+    uid: adminUid,
+  });
 
-    const response = await fetchAdminApi('/api/admin-resend-welcome', {
-      adminUid,
-      email: targetData.email,
-      fullName: targetData.fullName,
-      adminId: targetData.adminId || 'Admin',
-    });
-
-    const contentType = response.headers.get('content-type') || '';
-    if (response.status === 404 && !contentType.includes('application/json')) {
-      const fn = httpsCallable<{ adminUid: string }, { success: boolean; message: string }>(functions, 'resendAdminWelcomeEmail');
-      const res = await fn({ adminUid });
-      if (res.data && res.data.success) return res.data;
-      throw new Error('Failed to resend welcome email.');
-    }
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data?.success) {
-      throw new Error(data?.error || 'ওয়েলকাম ইমেইল পাঠানো সম্ভব হয়নি।');
-    }
-
-    if (auth.currentUser) {
-      await addDoc(collection(db, 'auditLogs'), {
-        action: 'admin_welcome_email_resent',
-        actorUid: auth.currentUser.uid,
-        actorEmail: auth.currentUser.email || '',
-        targetUid: adminUid,
-        targetEmail: targetData.email || '',
-        timestamp: serverTimestamp(),
-      }).catch(() => {});
-    }
-
-    return {
-      success: true,
-      message: data.message || `Welcome email sent to ${targetData.email}.`,
-    };
-  } catch (err: any) {
-    console.error('[adminManagementService] resendAdminWelcomeEmail error:', err);
-    throw new Error(err?.message || 'ওয়েলকাম ইমেইল পুনরায় পাঠানো সম্ভব হয়নি।');
-  }
+  return {
+    success: true,
+    message: data.message || 'Welcome email sent successfully.',
+  };
 }
 
 /**
- * Password update for Admins on first login (Firebase Auth updatePassword + Firestore fallback)
+ * Super Admin reset of an admin account password via POST /api/admin/change-password.
+ * Revokes that admin's active sessions and sets mustChangePassword = true by default.
  */
-export async function changeAdminPasswordCall(newPassword: string, currentPassword?: string): Promise<{ success: boolean; message: string }> {
+export async function superAdminChangeAdminPasswordCall(
+  adminUid: string,
+  newPassword: string,
+  mustChangePassword = true
+): Promise<{ success: boolean; message: string }> {
+  const data = await postAdminRoute<{ ok: true; message: string }>('/api/admin/change-password', {
+    uid: adminUid,
+    newPassword,
+    mustChangePassword,
+  });
+
+  return {
+    success: true,
+    message: data.message || 'Admin password updated successfully.',
+  };
+}
+
+/**
+ * Self-service forced password change for a newly created admin or reseller on first login
+ * using Firebase Auth directly (since POST /api/admin/change-password is Super Admin-only).
+ */
+export async function changeAdminPasswordCall(
+  newPassword: string,
+  currentPassword?: string
+): Promise<{ success: boolean; message: string }> {
   const currentUser = auth.currentUser;
   if (!currentUser || !currentUser.email) {
-    throw new Error('সাইন-ইন সেশন পাওয়া যায়নি। আবার লগইন করুন। (Please sign in again.)');
+    throw new Error('Please sign in again to change your password.');
   }
 
-  // 1. Try Cloud Function first if deployed, otherwise update directly via Firebase Auth SDK
-  try {
-    const fn = httpsCallable<{ newPassword: string; currentPassword?: string }, { success: boolean; message: string }>(functions, 'changeAdminPassword');
-    const res = await fn({ newPassword, currentPassword });
-    if (res.data && res.data.success) {
-      return res.data;
-    }
-  } catch (fnErr: any) {
-    if (!isCloudFunctionUnavailableError(fnErr)) {
-      const msg = fnErr?.details || fnErr?.message || 'পাসওয়ার্ড আপডেট করা সম্ভব হয়নি।';
-      throw new Error(msg);
-    }
-  }
-
-  // 2. Spark-Free-Plan direct Firebase Auth + Firestore update
   try {
     if (currentPassword && currentPassword.trim()) {
       const cred = EmailAuthProvider.credential(currentUser.email, currentPassword);
@@ -488,12 +338,12 @@ export async function changeAdminPasswordCall(newPassword: string, currentPasswo
   } catch (authErr: any) {
     const code = String(authErr?.code || '');
     if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
-      throw new Error('বর্তমান/অস্থায়ী পাসওয়ার্ডটি সঠিক নয়। (Temporary/current password is incorrect.)');
+      throw new Error('Your current or temporary password is incorrect.');
     }
     if (code === 'auth/requires-recent-login') {
-      throw new Error('নিরাপত্তার জন্য উপরের ঘরে আপনার বর্তমান/অস্থায়ী পাসওয়ার্ডটি দিয়ে আবার সাবমিট করুন। (Please enter your temporary password above and submit again.)');
+      throw new Error('Please enter your temporary password above and submit again.');
     }
-    throw new Error(authErr?.message || 'পাসওয়ার্ড আপডেট করা সম্ভব হয়নি।');
+    throw new Error(authErr?.message || 'Could not update your password. Please try again.');
   }
 
   await updateDoc(doc(db, 'users', currentUser.uid), {
@@ -504,71 +354,55 @@ export async function changeAdminPasswordCall(newPassword: string, currentPasswo
 
   await addDoc(collection(db, 'auditLogs'), {
     action: 'admin_first_login_password_changed',
+    actorId: currentUser.uid,
     actorUid: currentUser.uid,
     actorEmail: currentUser.email,
+    targetUid: currentUser.uid,
     timestamp: serverTimestamp(),
   }).catch(() => {});
 
   return {
     success: true,
-    message: 'আপনার নিজস্ব পাসওয়ার্ড সফলভাবে সেট হয়েছে! (Password updated successfully.)',
+    message: 'Password updated successfully.',
   };
 }
 
 /**
- * Suspends or activates an admin account (with Spark Free Plan Super Admin Firestore fallback)
+ * Suspends or activates an admin account via POST /api/admin/toggle-status.
+ * Disabling also disables the Firebase Auth user and revokes refresh tokens.
  */
-export async function toggleAdminStatusCall(adminUid: string, status: 'approved' | 'suspended', reason?: string): Promise<{ success: boolean; message: string }> {
-  try {
-    const fn = httpsCallable<{ adminUid: string; status: 'approved' | 'suspended'; reason?: string }, { success: boolean; message: string }>(functions, 'toggleAdminStatus');
-    const res = await fn({ adminUid, status, reason });
-    if (res.data && res.data.success) {
-      return res.data;
-    }
-    throw new Error('Failed to update admin status.');
-  } catch (fnErr: any) {
-    if (isCloudFunctionUnavailableError(fnErr)) {
-      await updateDoc(doc(db, 'users', adminUid), {
-        status,
-        ...(reason ? { suspendReason: reason } : {}),
-        updatedAt: serverTimestamp(),
-      });
-      return {
-        success: true,
-        message: status === 'approved' ? 'Admin account activated.' : 'Admin account suspended.',
-      };
-    }
-    console.error('[adminManagementService] Cloud Function toggleAdminStatus error:', fnErr);
-    const msg = fnErr?.details || fnErr?.message || 'এডমিন স্ট্যাটাস পরিবর্তন করা সম্ভব হয়নি।';
-    throw new Error(msg);
-  }
+export async function toggleAdminStatusCall(
+  adminUid: string,
+  status: 'approved' | 'suspended',
+  reason?: string
+): Promise<{ success: boolean; message: string }> {
+  const active = status === 'approved';
+  const data = await postAdminRoute<{ ok: true; message: string }>('/api/admin/toggle-status', {
+    uid: adminUid,
+    active,
+    ...(reason ? { reason } : {}),
+  });
+
+  return {
+    success: true,
+    message: data.message || (active ? 'Admin account activated.' : 'Admin account suspended.'),
+  };
 }
 
 /**
- * Updates permissions for an existing admin account (with Spark Free Plan Super Admin Firestore fallback)
+ * Updates permissions for an existing admin account via POST /api/admin/update-permissions.
  */
-export async function updateAdminPermissionsCall(adminUid: string, permissions: string[]): Promise<{ success: boolean; message: string }> {
-  try {
-    const fn = httpsCallable<{ adminUid: string; permissions: string[] }, { success: boolean; message: string }>(functions, 'updateAdminPermissions');
-    const res = await fn({ adminUid, permissions });
-    if (res.data && res.data.success) {
-      return res.data;
-    }
-    throw new Error('Failed to update admin permissions.');
-  } catch (fnErr: any) {
-    if (isCloudFunctionUnavailableError(fnErr)) {
-      await updateDoc(doc(db, 'users', adminUid), {
-        permissions,
-        updatedAt: serverTimestamp(),
-      });
-      return {
-        success: true,
-        message: 'Admin permissions updated successfully.',
-      };
-    }
-    console.error('[adminManagementService] Cloud Function updateAdminPermissions error:', fnErr);
-    const msg = fnErr?.details || fnErr?.message || 'এডমিন পারমিশন আপডেট করা সম্ভব হয়নি।';
-    throw new Error(msg);
-  }
-}
+export async function updateAdminPermissionsCall(
+  adminUid: string,
+  permissions: string[]
+): Promise<{ success: boolean; message: string }> {
+  const data = await postAdminRoute<{ ok: true; message: string }>('/api/admin/update-permissions', {
+    uid: adminUid,
+    permissions,
+  });
 
+  return {
+    success: true,
+    message: data.message || 'Admin permissions updated successfully.',
+  };
+}

@@ -175,6 +175,7 @@ export async function sendAdminWelcomeEmail(params: {
   fullName: string;
   adminId?: string;
   appLoginUrl?: string;
+  tempPassword?: string;
 }): Promise<void> {
   const { user, pass } = getGmailCredentials();
   if (!user || !pass) {
@@ -195,6 +196,28 @@ export async function sendAdminWelcomeEmail(params: {
   const adminIdLabel = escapeHtml(params.adminId || 'Admin');
   const safeName = escapeHtml(params.fullName);
   const safeEmail = escapeHtml(normalizeEmail(params.toEmail));
+  const safeTempPassword = params.tempPassword ? escapeHtml(params.tempPassword) : '';
+
+  const credentialBlock = safeTempPassword
+    ? `
+          <div style="background: rgba(14,154,167,0.12); border: 1px solid rgba(14,154,167,0.3); border-radius: 12px; padding: 16px; margin-bottom: 20px;">
+            <p style="margin: 0 0 8px 0; color: #3DD055; font-size: 13px; font-weight: 700;">Temporary Password:</p>
+            <p style="margin: 0 0 10px 0; color: #ffffff; font-size: 15px; font-family: monospace; font-weight: 700; letter-spacing: 0.5px; background: rgba(0,0,0,0.3); padding: 10px 12px; border-radius: 8px; display: inline-block;">
+              ${safeTempPassword}
+            </p>
+            <p style="margin: 0; color: #e2e8f0; font-size: 12px; line-height: 1.5;">
+              Please sign in and change this temporary password immediately on your first login.
+            </p>
+          </div>
+      `
+    : `
+          <div style="background: rgba(14,154,167,0.12); border: 1px solid rgba(14,154,167,0.3); border-radius: 12px; padding: 16px; margin-bottom: 20px;">
+            <p style="margin: 0 0 6px 0; color: #3DD055; font-size: 13px; font-weight: 700;">Security Note:</p>
+            <p style="margin: 0; color: #e2e8f0; font-size: 12px; line-height: 1.5;">
+              Your temporary password will be shared privately by the Super Admin. You can change it after signing in.
+            </p>
+          </div>
+      `;
 
   await transporter.sendMail({
     from: `"ReSellBD Security" <${user}>`,
@@ -228,12 +251,7 @@ export async function sendAdminWelcomeEmail(params: {
             </tr>
           </table>
 
-          <div style="background: rgba(14,154,167,0.12); border: 1px solid rgba(14,154,167,0.3); border-radius: 12px; padding: 16px; margin-bottom: 20px;">
-            <p style="margin: 0 0 6px 0; color: #3DD055; font-size: 13px; font-weight: 700;">Security Note:</p>
-            <p style="margin: 0; color: #e2e8f0; font-size: 12px; line-height: 1.5;">
-              Your temporary password will be shared privately by the Super Admin. You can change it after signing in.
-            </p>
-          </div>
+          ${credentialBlock}
 
           <div style="text-align: center; margin: 24px 0 8px 0;">
             <a href="${portalUrl}" style="display: inline-block; background: linear-gradient(135deg, #0E9AA7, #3DD055); color: #ffffff; text-decoration: none; font-weight: 700; font-size: 14px; padding: 14px 28px; border-radius: 12px;">
