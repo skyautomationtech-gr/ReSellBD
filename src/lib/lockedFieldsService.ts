@@ -1,4 +1,3 @@
-import { httpsCallable } from 'firebase/functions';
 import {
   addDoc,
   collection,
@@ -10,10 +9,11 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { auth, db, functions } from './firebase';
+import { auth, db } from './firebase';
 import { ChangeRequest, ChangeRequestFieldKey, PayoutMethod, UserProfile } from '../types';
 import { formatResellerId } from './resellerIdHelper';
 import { createAppNotification } from './notificationHelper';
+import { getApiBaseUrl } from './emailOtpService';
 
 enum OperationType {
   CREATE = 'create',
@@ -615,16 +615,70 @@ export async function submitLockedChangeRequest(
   return { id: docRef.id, requestId };
 }
 
+async function postResellerAdminRoute<T = any>(
+  endpoint: string,
+  payload: Record<string, any>
+): Promise<T> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in as Super Admin to continue.');
+  }
+
+  const sendOnce = async (forceRefresh: boolean): Promise<Response> => {
+    const idToken = await currentUser.getIdToken(forceRefresh);
+    return fetch(`${getApiBaseUrl()}${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify(payload),
+    });
+  };
+
+  let res = await sendOnce(false);
+  if (res.status === 401) {
+    res = await sendOnce(true);
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Unexpected server response. Please try again.');
+  }
+
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || 'Request failed. Please try again.');
+  }
+
+  return data as T;
+}
+
 export async function updateResellerLockedFieldsCall(
   targetUid: string,
   updates: Record<string, any>
 ): Promise<{ success: boolean; updatedFields: string[]; message: string }> {
-  const fn = httpsCallable<
-    { targetUid: string; updates: Record<string, any> },
-    { success: boolean; updatedFields: string[]; message: string }
-  >(functions, 'updateResellerLockedFields');
-  const res = await fn({ targetUid, updates });
-  return res.data;
+  const data = await postResellerAdminRoute<{
+    ok: true;
+    changedFields?: string[];
+    updatedFields?: string[];
+    message?: string;
+  }>('/api/admin/reseller/update-locked-fields', {
+    uid: targetUid,
+    targetUid,
+    fields: updates,
+  });
+
+  return {
+    success: true,
+    updatedFields: Array.isArray(data.updatedFields)
+      ? data.updatedFields
+      : Array.isArray(data.changedFields)
+        ? data.changedFields
+        : [],
+    message: data.message || 'Locked fields updated securely.',
+  };
 }
 
 export async function reviewChangeRequestCall(params: {
@@ -633,40 +687,60 @@ export async function reviewChangeRequestCall(params: {
   decision: 'approved' | 'rejected';
   adminNote?: string;
 }): Promise<{ success: boolean; decision: string; message: string }> {
-  const fn = httpsCallable<
-    {
-      requestId: string;
-      collectionName?: 'changeRequests' | 'payoutChangeRequests';
-      decision: 'approved' | 'rejected';
-      adminNote?: string;
-    },
-    { success: boolean; decision: string; message: string }
-  >(functions, 'reviewChangeRequest');
-  const res = await fn(params);
-  return res.data;
+  const data = await postResellerAdminRoute<{
+    ok: true;
+    decision: string;
+    message?: string;
+  }>('/api/admin/reseller/review-change-request', {
+    requestId: params.requestId,
+    ...(params.collectionName ? { collectionName: params.collectionName } : {}),
+    decision: params.decision,
+    note: params.adminNote || '',
+  });
+
+  return {
+    success: true,
+    decision: data.decision || params.decision,
+    message: data.message || 'Change request updated.',
+  };
 }
 
 export async function sendResellerPasswordResetCall(
   targetUid: string
 ): Promise<{ success: boolean; message: string }> {
-  const fn = httpsCallable<{ targetUid: string }, { success: boolean; message: string }>(
-    functions,
-    'sendResellerPasswordReset'
-  );
-  const res = await fn({ targetUid });
-  return res.data;
+  const data = await postResellerAdminRoute<{
+    ok: true;
+    message?: string;
+  }>('/api/admin/reseller/send-password-reset', {
+    uid: targetUid,
+  });
+
+  return {
+    success: true,
+    message: data.message || 'Password reset email sent.',
+  };
 }
 
 export async function setResellerTemporaryPasswordCall(
   targetUid: string,
-  temporaryPassword?: string
+  _temporaryPassword?: string
 ): Promise<{ success: boolean; tempPassword: string; message: string }> {
-  const fn = httpsCallable<
-    { targetUid: string; temporaryPassword?: string },
-    { success: boolean; tempPassword: string; message: string }
-  >(functions, 'setResellerTemporaryPassword');
-  const res = await fn({ targetUid, ...(temporaryPassword ? { temporaryPassword } : {}) });
-  return res.data;
+  // Password is always randomly generated (16 chars) on the server and returned once.
+  const data = await postResellerAdminRoute<{
+    ok: true;
+    temporaryPassword: string;
+    message?: string;
+  }>('/api/admin/reseller/set-temporary-password', {
+    uid: targetUid,
+  });
+
+  return {
+    success: true,
+    tempPassword: data.temporaryPassword,
+    message:
+      data.message ||
+      'Temporary password applied and active sessions revoked. User must change password on next login.',
+  };
 }
 
 export async function removePlainPasswordsCall(): Promise<{
@@ -674,10 +748,20 @@ export async function removePlainPasswordsCall(): Promise<{
   cleanedCount: number;
   message: string;
 }> {
-  const fn = httpsCallable<
-    void,
-    { success: boolean; cleanedCount: number; message: string }
-  >(functions, 'removePlainPasswords');
-  const res = await fn();
-  return res.data;
+  const data = await postResellerAdminRoute<{
+    ok: true;
+    cleaned: number;
+    message?: string;
+  }>('/api/admin/reseller/remove-plain-passwords', {});
+
+  const cleanedCount = Number(data.cleaned || 0);
+  return {
+    success: true,
+    cleanedCount,
+    message:
+      data.message ||
+      (cleanedCount > 0
+        ? `Removed stored plainPassword from ${cleanedCount} user account(s).`
+        : 'No stored plainPassword fields found.'),
+  };
 }

@@ -20,6 +20,13 @@ import {
   handleToggleAdminStatus,
   handleUpdateAdminPermissions,
 } from './_lib/adminHandlers.js';
+import {
+  handleUpdateResellerLockedFields,
+  handleReviewChangeRequest,
+  handleSendResellerPasswordReset,
+  handleSetResellerTemporaryPassword,
+  handleRemovePlainPasswords,
+} from './_lib/resellerAdminHandlers.js';
 import { getAdminDb } from './_lib/adminApp.js';
 import {
   applyCors,
@@ -109,6 +116,15 @@ app.post('/api/admin/resend-welcome', handleResendAdminWelcome);
 app.post('/api/admin/change-password', handleAdminChangePassword);
 app.post('/api/admin/toggle-status', handleToggleAdminStatus);
 app.post('/api/admin/update-permissions', handleUpdateAdminPermissions);
+
+// ==========================================
+// 0C. SUPER ADMIN RESELLER LOCKED-FIELDS & PASSWORD ROUTES
+// ==========================================
+app.post('/api/admin/reseller/update-locked-fields', handleUpdateResellerLockedFields);
+app.post('/api/admin/reseller/review-change-request', handleReviewChangeRequest);
+app.post('/api/admin/reseller/send-password-reset', handleSendResellerPasswordReset);
+app.post('/api/admin/reseller/set-temporary-password', handleSetResellerTemporaryPassword);
+app.post('/api/admin/reseller/remove-plain-passwords', handleRemovePlainPasswords);
 
 app.post(['/api/reseller-status-email', '/api/reseller/status-email'], async (req, res) => {
   await handleResellerStatusEmailRequest(req, res);

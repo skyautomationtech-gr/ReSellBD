@@ -22,6 +22,13 @@ import {
   handleToggleAdminStatus,
   handleUpdateAdminPermissions,
 } from './api/_lib/adminHandlers';
+import {
+  handleUpdateResellerLockedFields,
+  handleReviewChangeRequest,
+  handleSendResellerPasswordReset,
+  handleSetResellerTemporaryPassword,
+  handleRemovePlainPasswords,
+} from './api/_lib/resellerAdminHandlers';
 import { getAdminDb } from './api/_lib/adminApp';
 import {
   applyCors,
@@ -89,6 +96,13 @@ async function startServer() {
   app.post('/api/admin/change-password', handleAdminChangePassword);
   app.post('/api/admin/toggle-status', handleToggleAdminStatus);
   app.post('/api/admin/update-permissions', handleUpdateAdminPermissions);
+
+  // Super Admin reseller locked-fields & password routes (shared with Vercel api/index.ts)
+  app.post('/api/admin/reseller/update-locked-fields', handleUpdateResellerLockedFields);
+  app.post('/api/admin/reseller/review-change-request', handleReviewChangeRequest);
+  app.post('/api/admin/reseller/send-password-reset', handleSendResellerPasswordReset);
+  app.post('/api/admin/reseller/set-temporary-password', handleSetResellerTemporaryPassword);
+  app.post('/api/admin/reseller/remove-plain-passwords', handleRemovePlainPasswords);
 
   app.post(['/api/reseller-status-email', '/api/reseller/status-email'], async (req, res) => {
     await handleResellerStatusEmailRequest(req, res);
