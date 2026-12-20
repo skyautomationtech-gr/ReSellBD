@@ -1,10 +1,13 @@
-import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import type { Request } from 'express';
-
-const DEFAULT_PROJECT_ID = 'sky-automation-reseller';
-const DEFAULT_FIREBASE_WEB_API_KEY = 'AIzaSyBXbIRN0gBpQvP2l5ReztrUkC054PBwZIE';
-const SOLE_SUPER_ADMIN_EMAIL = 'skyautomationtech@gmail.com';
+import {
+  SOLE_SUPER_ADMIN_EMAIL,
+  getFirebaseWebApiKey,
+  getTrustedAppUrl,
+  hasValidSuperAdminOtpClaim,
+  requireUser,
+  HttpAuthError,
+} from './_lib/authGuard.js';
 
 export const ALLOWED_ADMIN_PERMISSIONS = [
   'approve_resellers',
@@ -36,10 +39,6 @@ function normalizeEmail(email: unknown): string {
   return String(email || '').trim().toLowerCase();
 }
 
-function base64UrlDecode(input: string): string {
-  return Buffer.from(input, 'base64url').toString('utf8');
-}
-
 function escapeHtml(value: unknown): string {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -63,164 +62,21 @@ export function getGmailCredentials(): { user: string; pass: string } {
   return { user, pass };
 }
 
-let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
-
-async function fetchGoogleSecureTokenCerts(forceRefresh = false): Promise<Record<string, string>> {
-  const now = Date.now();
-  if (!forceRefresh && cachedGoogleCerts && now < cachedGoogleCerts.expiresAt) {
-    return cachedGoogleCerts.certs;
-  }
-
-  const resp = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
-  if (!resp.ok) {
-    throw new Error(`Failed to fetch Google X.509 certificates (${resp.status})`);
-  }
-
-  const certs = (await resp.json()) as Record<string, string>;
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeMs = maxAgeMatch
-    ? Math.min(parseInt(maxAgeMatch[1], 10) * 1000, 6 * 60 * 60 * 1000)
-    : 3600 * 1000;
-
-  cachedGoogleCerts = {
-    certs,
-    expiresAt: now + Math.max(60 * 1000, maxAgeMs),
-  };
-  return certs;
-}
-
-async function verifyIdTokenWithGoogleCerts(
-  idToken: string,
-  projectId: string
-): Promise<{ uid: string; email: string } | null> {
-  const parts = idToken.split('.');
-  if (parts.length !== 3) return null;
-
-  const [headerB64, payloadB64, sigB64] = parts;
-  let header: any;
-  let payload: any;
-  try {
-    header = JSON.parse(base64UrlDecode(headerB64));
-    payload = JSON.parse(base64UrlDecode(payloadB64));
-  } catch {
-    return null;
-  }
-
-  if (header?.alg !== 'RS256' || typeof header?.kid !== 'string' || !header.kid) {
-    return null;
-  }
-
-  const nowSec = Math.floor(Date.now() / 1000);
-  const expectedIssuer = `https://securetoken.google.com/${projectId}`;
-  if (
-    payload?.aud !== projectId ||
-    payload?.iss !== expectedIssuer ||
-    typeof payload?.sub !== 'string' ||
-    !payload.sub ||
-    typeof payload?.exp !== 'number' ||
-    payload.exp <= nowSec - 60 ||
-    typeof payload?.iat !== 'number' ||
-    payload.iat > nowSec + 300
-  ) {
-    return null;
-  }
-
-  let certs = await fetchGoogleSecureTokenCerts(false);
-  let certPem = certs[header.kid];
-  if (!certPem) {
-    certs = await fetchGoogleSecureTokenCerts(true);
-    certPem = certs[header.kid];
-  }
-  if (!certPem) {
-    return null;
-  }
-
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${headerB64}.${payloadB64}`);
-  verifier.end();
-
-  const sigBuf = Buffer.from(sigB64, 'base64url');
-  const isValid = verifier.verify(certPem, sigBuf);
-  if (!isValid || !payload?.email) {
-    return null;
-  }
-
-  return {
-    uid: String(payload.sub),
-    email: normalizeEmail(payload.email),
-  };
-}
-
 export async function verifyFirebaseCallerIdToken(
   req: Request
 ): Promise<{ uid: string; email: string }> {
-  const authHeader = req.headers.authorization || '';
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  const idToken = match ? match[1].trim() : '';
-
-  if (!idToken) {
-    const err: any = new Error('Authentication required. Please sign in again.');
-    err.status = 401;
-    err.code = 'unauthenticated';
-    throw err;
+  const caller = await requireUser(req);
+  if (caller.email === SOLE_SUPER_ADMIN_EMAIL && !hasValidSuperAdminOtpClaim(caller.decoded)) {
+    throw new HttpAuthError(
+      403,
+      'otp_required',
+      'Please complete Super Admin two-step verification before continuing.'
+    );
   }
-
-  const projectId = (
-    process.env.FIREBASE_PROJECT_ID ||
-    process.env.VITE_FIREBASE_PROJECT_ID ||
-    DEFAULT_PROJECT_ID
-  ).trim();
-
-  try {
-    const verified = await verifyIdTokenWithGoogleCerts(idToken, projectId);
-    if (verified) {
-      return verified;
-    }
-  } catch (certErr) {
-    console.warn('[Auth] Cert verification note, trying lookup fallback:', (certErr as any)?.message || certErr);
-  }
-
-  const apiKey = getFirebaseWebApiKey();
-  const resp = await fetch(
-    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idToken }),
-    }
-  );
-
-  if (!resp.ok) {
-    const err: any = new Error('Your sign-in session is invalid or expired. Please sign in again.');
-    err.status = 401;
-    err.code = 'unauthenticated';
-    throw err;
-  }
-
-  const data: any = await resp.json();
-  const user = data?.users?.[0];
-  if (!user?.localId || !user?.email) {
-    const err: any = new Error('Unable to verify authenticated user.');
-    err.status = 401;
-    err.code = 'unauthenticated';
-    throw err;
-  }
-
   return {
-    uid: String(user.localId),
-    email: normalizeEmail(user.email),
+    uid: caller.uid,
+    email: caller.email,
   };
-}
-
-function getFirebaseWebApiKey(): string {
-  return (
-    process.env.FIREBASE_WEB_API_KEY ||
-    process.env.VITE_FIREBASE_API_KEY ||
-    DEFAULT_FIREBASE_WEB_API_KEY
-  ).trim();
 }
 
 export function isValidAdminPassword(pwd: string): boolean {
@@ -335,7 +191,7 @@ export async function sendAdminWelcomeEmail(params: {
     auth: { user, pass },
   });
 
-  const portalUrl = escapeHtml(params.appLoginUrl || process.env.APP_URL || 'https://re-sellbd.vercel.app');
+  const portalUrl = escapeHtml(getTrustedAppUrl());
   const adminIdLabel = escapeHtml(params.adminId || 'Admin');
   const safeName = escapeHtml(params.fullName);
   const safeEmail = escapeHtml(normalizeEmail(params.toEmail));

@@ -102,6 +102,7 @@ export const AIMarketingModal: React.FC<AIMarketingModalProps> = ({
 
     setLoading(true);
     setIsCopied(false);
+    setFormError('');
     // On mobile, switch automatically to output tab when generating
     setActiveMobileTab('output');
 
@@ -120,13 +121,16 @@ export const AIMarketingModal: React.FC<AIMarketingModalProps> = ({
         customPrompt,
       });
 
-      if (result.copy) {
+      if (!result.success && result.error) {
+        setFormError(result.error);
+      } else if (result.copy) {
         setGeneratedCopy(result.copy);
         setHashtags(result.hashtags || '');
         setGenerationCount((c) => c + 1);
       }
     } catch (err) {
       console.error('Error generating copy:', err);
+      setFormError('Could not generate copy right now. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -459,6 +463,11 @@ export const AIMarketingModal: React.FC<AIMarketingModalProps> = ({
 
             {/* Output Display Area */}
             <div className="flex-1 min-h-[260px] sm:min-h-[340px] flex flex-col">
+              {formError && (
+                <div className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                  {formError}
+                </div>
+              )}
               {loading ? (
                 <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
                   <div className="w-12 h-12 rounded-2xl bg-[#04203F] text-[#3DD055] flex items-center justify-center shadow-md">

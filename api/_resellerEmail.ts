@@ -6,6 +6,7 @@ import {
   verifyFirebaseCallerIdToken,
   SOLE_SUPER_ADMIN_EMAIL_CONST,
 } from './_otp.js';
+import { getTrustedAppUrl } from './_lib/authGuard.js';
 
 const DEFAULT_PROJECT_ID = 'sky-automation-reseller';
 const DEFAULT_DB_ID = 'ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e';
@@ -633,15 +634,7 @@ export async function handleResellerStatusEmailRequest(req: Request, res: Respon
 
     // 5. Build & send email via Gmail SMTP
     const supportContact = await getSupportContactRest(idToken);
-    const originHeader = String(req.headers.origin || '').trim();
-    const effectiveAppUrl =
-      process.env.APP_URL ||
-      (originHeader &&
-      /^https?:\/\//i.test(originHeader) &&
-      !originHeader.includes('localhost') &&
-      !originHeader.includes('127.0.0.1')
-        ? originHeader
-        : BRAND.defaultAppUrl);
+    const effectiveAppUrl = getTrustedAppUrl();
 
     const emailPayload = buildStatusEmailPayload({
       beforeStatus: isBackfill ? null : beforeStatus,
@@ -670,8 +663,8 @@ export async function handleResellerStatusEmailRequest(req: Request, res: Respon
     }
 
     const smtpConfigs = [
-      { host: 'smtp.gmail.com', port: 465, secure: true, tls: { rejectUnauthorized: false } },
-      { host: 'smtp.gmail.com', port: 587, secure: false, requireTLS: true, tls: { rejectUnauthorized: false } },
+      { host: 'smtp.gmail.com', port: 465, secure: true },
+      { host: 'smtp.gmail.com', port: 587, secure: false, requireTLS: true },
     ];
 
     let sendErr: any = null;

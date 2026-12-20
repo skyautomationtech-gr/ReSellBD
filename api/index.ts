@@ -17,24 +17,20 @@ import {
   handleSuperAdminClear,
 } from './_lib/emailOtpHandlers.js';
 import { handleResellerStatusEmailRequest } from './_resellerEmail.js';
+import { getAdminDb } from './_lib/adminApp.js';
+import {
+  applyCors,
+  getClientIp,
+  rateLimit,
+  requireApprovedUser,
+  sendAuthError,
+  sha256Short,
+} from './_lib/authGuard.js';
 
 const app = express();
 
-// Enable CORS & JSON parsing for Vercel Serverless Function
-app.use((req, res, next) => {
-  const origin = req.headers.origin;
-  res.header('Access-Control-Allow-Origin', origin || '*');
-  if (origin) {
-    res.header('Vary', 'Origin');
-    res.header('Access-Control-Allow-Credentials', 'true');
-  }
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  if (req.method === 'OPTIONS') {
-    return res.status(200).end();
-  }
-  next();
-});
+// Enable allowlisted CORS for Vercel Serverless Function
+app.use(applyCors);
 
 const jsonParser = express.json({ limit: '10mb' });
 const urlencodedParser = express.urlencoded({ extended: true, limit: '10mb' });
@@ -139,12 +135,10 @@ app.post(['/api/admin-create', '/api/admin/create'], async (req, res) => {
 
     let emailSent = false;
     try {
-      const origin = String(req.headers.origin || '').trim() || undefined;
       await sendAdminWelcomeEmail({
         toEmail: created.email,
         fullName,
         adminId: req.body?.adminIdHint || 'Admin',
-        appLoginUrl: origin,
       });
       emailSent = true;
     } catch (mailErr: any) {
@@ -185,12 +179,10 @@ app.post(['/api/admin-resend-welcome', '/api/admin/resend-welcome'], async (req,
       return res.status(400).json({ error: 'Valid admin email is required.', code: 'invalid-argument' });
     }
 
-    const origin = String(req.headers.origin || '').trim() || undefined;
     await sendAdminWelcomeEmail({
       toEmail: email,
       fullName,
       adminId,
-      appLoginUrl: origin,
     });
     await sendPasswordResetEmailRest(email);
 
@@ -214,10 +206,22 @@ app.post(['/api/reseller-status-email', '/api/reseller/status-email'], async (re
 // 1. SHOP NAME & AI MARKETING ROUTES
 // ==========================================
 
-// Shop Name Availability Check API
+// Shop Name Availability Check API (rate-limited, returns only availability)
 app.post('/api/check-shop-name', async (req, res) => {
   try {
-    const rawName = (req.body?.shopName || req.body?.name || '').trim();
+    const ipHash = sha256Short(getClientIp(req));
+    const limit = await rateLimit(`shop_check:${ipHash}`, 30, 15 * 60 * 1000, 'apiRateLimits');
+    if (!limit.allowed) {
+      return res.status(429).json({
+        ok: false,
+        available: false,
+        code: 'rate_limited',
+        message: 'Too many requests. Please wait before trying again.',
+        retryAfterSeconds: limit.retryAfterSeconds,
+      });
+    }
+
+    const rawName = String(req.body?.shopName || req.body?.name || '').trim();
     const shopNameKey = rawName
       .toLowerCase()
       .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
@@ -226,69 +230,27 @@ app.post('/api/check-shop-name', async (req, res) => {
 
     if (!shopNameKey || shopNameKey.length < 2) {
       return res.status(400).json({
+        ok: false,
         available: false,
-        shopNameKey,
         error: 'Shop name must be at least 2 characters long.',
       });
     }
 
-    const excludeUid = req.body?.excludeUid;
-    const docUrl = `https://firestore.googleapis.com/v1/projects/sky-automation-reseller/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/shopNames/${encodeURIComponent(shopNameKey)}?key=AIzaSyBXbIRN0gBpQvP2l5ReztrUkC054PBwZIE`;
-
-    const response = await fetch(docUrl);
-    if (response.status === 404) {
-      return res.json({
-        available: true,
-        shopNameKey,
-        message: 'Shop name is available',
-      });
-    }
-
-    if (response.ok) {
-      const docData = await response.json();
-      const existingUid = docData.fields?.uid?.stringValue;
-
-      if (excludeUid && existingUid === excludeUid) {
-        return res.json({
-          available: true,
-          shopNameKey,
-          isOwn: true,
-          message: 'Shop name is available',
-        });
-      }
-
-      return res.json({
-        available: false,
-        shopNameKey,
-        message: 'This shop name is already taken. Please choose a different name.',
-      });
-    }
-
-      // If document check returns permission-denied (rules disallow unauth reads on shopNames)
-      // return clean 200 deferred result instead of crashing registration Step 1 with HTTP 500
-      if (response.status === 401 || response.status === 403) {
-        return res.json({
-          available: true,
-          deferred: true,
-          shopNameKey,
-          message: 'Will confirm final availability on submit',
-        });
-      }
-
-      return res.json({
-        available: true,
-        deferred: true,
-        shopNameKey,
-        message: 'Could not verify live, will check again on submit',
-      });
-    } catch (err: any) {
-      console.error('[ShopName] Check error:', err);
-      res.status(500).json({
-        available: false,
-        error: 'Could not verify the name, will be checked again on submit',
-      });
-    }
-  });
+    const db = getAdminDb();
+    const snap = await db.collection('shopNames').doc(shopNameKey).get();
+    return res.json({
+      ok: true,
+      available: !snap.exists,
+    });
+  } catch (err: any) {
+    console.error('[ShopName] Check error:', err?.message || err);
+    return res.status(500).json({
+      ok: false,
+      available: false,
+      error: 'Could not verify the shop name right now. Please try again.',
+    });
+  }
+});
 
 // Security Session Revocation & Device Logout Parity Routes (Vercel Free Plan)
 app.post(['/api/auth-revoke-tokens', '/api/auth/revoke-tokens'], async (req, res) => {
@@ -366,7 +328,26 @@ app.post(['/api/notifications-test', '/api/notifications/test'], async (req, res
 
 // Marketing Copywriting & Caption Generation API
 app.post(['/api/ai-generate-copy', '/api/ai/generate-copy'], async (req, res) => {
+  let callerUid = '';
   try {
+    const caller = await requireApprovedUser(req);
+    callerUid = caller.uid;
+
+    const limit = await rateLimit(`ai:${caller.uid}`, 20, 60 * 60 * 1000, 'apiRateLimits');
+    if (!limit.allowed) {
+      return res.status(429).json({
+        ok: false,
+        code: 'rate_limited',
+        message: 'Too many requests. Please try again later.',
+        retryAfterSeconds: limit.retryAfterSeconds,
+      });
+    }
+  } catch (authErr: any) {
+    return sendAuthError(res, authErr, 'Please sign in again.');
+  }
+
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
     const {
       productName,
       categoryName,
@@ -383,11 +364,36 @@ app.post(['/api/ai-generate-copy', '/api/ai/generate-copy'], async (req, res) =>
       shopName = 'ReSellBD Shop',
       contactNumber = '',
       customPrompt = '',
-    } = req.body;
+    } = body;
 
-    if (!productName) {
-      return res.status(400).json({ error: 'Product name is required' });
+    if (!productName || typeof productName !== 'string' || !productName.trim()) {
+      return res.status(400).json({
+        ok: false,
+        code: 'invalid_argument',
+        message: 'Product name is required.',
+      });
     }
+
+    const totalPromptLength =
+      String(productName || '').length +
+      String(categoryName || '').length +
+      String(warranty || '').length +
+      String(description || '').length +
+      String(features || '').length +
+      String(targetAudience || '').length +
+      String(shopName || '').length +
+      String(contactNumber || '').length +
+      String(customPrompt || '').length;
+
+    if (String(customPrompt || '').length > 2000 || totalPromptLength > 2000) {
+      return res.status(400).json({
+        ok: false,
+        code: 'invalid_argument',
+        message: 'Prompt is too long. Maximum allowed length is 2000 characters.',
+      });
+    }
+
+    void callerUid;
 
     const finalSellingPrice = sellingPrice || retailPrice || resellerPrice || 0;
     const finalOriginalPrice = originalPrice || Math.round(finalSellingPrice * 1.25);

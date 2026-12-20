@@ -52,6 +52,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
   const [aiPlatform, setAiPlatform] = useState<AICopyPlatform>('facebook_post');
   const [aiTone, setAiTone] = useState<AICopyTone>('engaging');
   const [isGeneratingAI, setIsGeneratingAI] = useState<boolean>(false);
+  const [aiError, setAiError] = useState<string>('');
   const [customCaption, setCustomCaption] = useState<string>(initialCaption || '');
   const [copied, setCopied] = useState(false);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
@@ -77,6 +78,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
   const handleGenerateAICopy = async (overridePlatform?: AICopyPlatform, overrideTone?: AICopyTone) => {
     if (!product) return;
     setIsGeneratingAI(true);
+    setAiError('');
     try {
       const result = await generateAICopy({
         productName: product.name,
@@ -91,11 +93,14 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({
         contactNumber,
       });
 
-      if (result.copy) {
+      if (!result.success && result.error) {
+        setAiError(result.error);
+      } else if (result.copy) {
         setCustomCaption(result.copy);
       }
     } catch (err) {
       console.error('Error generating AI copy:', err);
+      setAiError('Could not generate copy right now. Please try again.');
     } finally {
       setIsGeneratingAI(false);
     }
@@ -1169,6 +1174,11 @@ ${warrantyText ? `🛡️ অফিসিয়াল ওয়ারেন্টি �
                       </button>
                     ))}
                   </div>
+                  {aiError && (
+                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-medium text-rose-700">
+                      {aiError}
+                    </div>
+                  )}
                 </div>
               ) : (
                 /* Caption Template Chips */

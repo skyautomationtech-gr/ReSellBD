@@ -1,3 +1,5 @@
+import { auth } from './firebase';
+
 export type AICopyPlatform = 
   | 'facebook_post' 
   | 'tiktok_script' 
@@ -92,16 +94,85 @@ export const TONE_OPTIONS: { id: AICopyTone; label: string; desc: string }[] = [
  * Generate AI Bengali marketing copy via backend endpoint
  */
 export async function generateAICopy(params: GenerateCopyParams): Promise<GenerateCopyResponse> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    return {
+      success: false,
+      copy: '',
+      hashtags: '',
+      title: '',
+      error: 'Please sign in again.',
+    };
+  }
+
+  let idToken = '';
+  try {
+    idToken = await currentUser.getIdToken();
+  } catch {
+    return {
+      success: false,
+      copy: '',
+      hashtags: '',
+      title: '',
+      error: 'Please sign in again.',
+    };
+  }
+
   try {
     const res = await fetch('/api/ai-generate-copy', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
       },
       body: JSON.stringify(params),
     });
 
     if (!res.ok) {
+      const errData = await res.json().catch(() => ({} as any));
+      if (res.status === 401) {
+        return {
+          success: false,
+          copy: '',
+          hashtags: '',
+          title: '',
+          error: 'Please sign in again.',
+        };
+      }
+      if (res.status === 403) {
+        return {
+          success: false,
+          copy: '',
+          hashtags: '',
+          title: '',
+          error: errData?.message || 'Your account must be approved before using this feature.',
+        };
+      }
+      if (res.status === 429) {
+        const secs = Number(errData?.retryAfterSeconds || 0);
+        const waitText =
+          secs >= 60
+            ? ` Please try again in ${Math.ceil(secs / 60)} minute${Math.ceil(secs / 60) === 1 ? '' : 's'}.`
+            : secs > 0
+            ? ` Please try again in ${secs} second${secs === 1 ? '' : 's'}.`
+            : ' Please try again later.';
+        return {
+          success: false,
+          copy: '',
+          hashtags: '',
+          title: '',
+          error: `You have reached the hourly limit for AI copy generation.${waitText}`,
+        };
+      }
+      if (res.status === 400) {
+        return {
+          success: false,
+          copy: '',
+          hashtags: '',
+          title: '',
+          error: errData?.message || 'Please shorten your text and try again.',
+        };
+      }
       throw new Error(`HTTP error! status: ${res.status}`);
     }
 

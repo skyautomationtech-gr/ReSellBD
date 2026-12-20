@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { getAdminAuth, getAdminDb, FieldValue, Timestamp } from './adminApp.js';
 import { getMailConfig, sendOtpEmail } from './mailer.js';
 import { SOLE_SUPER_ADMIN_EMAIL_CONST } from '../_otp.js';
+import { getClientIp, rateLimit, sha256Short } from './authGuard.js';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const SIX_DIGIT_REGEX = /^\d{6}$/;
@@ -107,10 +108,6 @@ function hashesMatch(expectedHex: unknown, candidateHex: string): boolean {
   }
 }
 
-function sha256Short(value: string): string {
-  return crypto.createHash('sha256').update(value.trim().toLowerCase()).digest('hex').slice(0, 24);
-}
-
 function generateSixDigitOtp(): string {
   return String(crypto.randomInt(100000, 1000000));
 }
@@ -122,17 +119,6 @@ function parseTimestampMs(val: any): number {
   if (typeof val === 'number') return val;
   if (val instanceof Date) return val.getTime();
   return new Date(val).getTime() || 0;
-}
-
-function getClientIp(req: Request): string {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim()) {
-    return xff.split(',')[0].trim().slice(0, 100);
-  }
-  if (Array.isArray(xff) && xff.length > 0) {
-    return String(xff[0]).split(',')[0].trim().slice(0, 100);
-  }
-  return String(req.socket?.remoteAddress || 'unknown').slice(0, 100);
 }
 
 function emailOtpDocId(email: string, purpose: string): string {
@@ -151,33 +137,7 @@ async function consumeRateLimit(
   maxCount: number,
   windowMs: number
 ): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
-  const db = getAdminDb();
-  const ref = db.collection('otpRateLimits').doc(bucketKey);
-  const now = Date.now();
-
-  return db.runTransaction(async (tx) => {
-    const snap = await tx.get(ref);
-    const data = snap.exists ? snap.data() || {} : {};
-    const prev = Array.isArray(data.timestamps)
-      ? data.timestamps
-          .map((t: unknown) => Number(t))
-          .filter((ts: number) => Number.isFinite(ts) && now - ts < windowMs)
-      : [];
-
-    if (prev.length >= maxCount) {
-      const oldest = Math.min(...prev);
-      const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
-      return { allowed: false, retryAfterSeconds };
-    }
-
-    prev.push(now);
-    tx.set(ref, {
-      timestamps: prev,
-      expiresAt: Timestamp.fromDate(new Date(now + windowMs)),
-      updatedAt: FieldValue.serverTimestamp(),
-    });
-    return { allowed: true, retryAfterSeconds: 0 };
-  });
+  return rateLimit(bucketKey, maxCount, windowMs, 'otpRateLimits');
 }
 
 async function verifySuperAdminBearer(

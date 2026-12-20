@@ -19,12 +19,22 @@ import {
   handleSuperAdminClear,
 } from './api/_lib/emailOtpHandlers';
 import { handleResellerStatusEmailRequest } from './api/_resellerEmail';
+import { getAdminDb } from './api/_lib/adminApp';
+import {
+  applyCors,
+  getClientIp,
+  rateLimit,
+  requireApprovedUser,
+  sendAuthError,
+  sha256Short,
+} from './api/_lib/authGuard';
 
 async function startServer() {
   const app = express();
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
 
   // Middleware
+  app.use(applyCors);
   app.use(express.json({ limit: '10mb' }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
@@ -106,12 +116,10 @@ async function startServer() {
 
       let emailSent = false;
       try {
-        const origin = String(req.headers.origin || '').trim() || undefined;
         await sendAdminWelcomeEmail({
           toEmail: created.email,
           fullName,
           adminId: req.body?.adminIdHint || 'Admin',
-          appLoginUrl: origin,
         });
         emailSent = true;
       } catch (mailErr: any) {
@@ -152,12 +160,10 @@ async function startServer() {
         return res.status(400).json({ error: 'Valid admin email is required.', code: 'invalid-argument' });
       }
 
-      const origin = String(req.headers.origin || '').trim() || undefined;
       await sendAdminWelcomeEmail({
         toEmail: email,
         fullName,
         adminId,
-        appLoginUrl: origin,
       });
       await sendPasswordResetEmailRest(email);
 
@@ -179,108 +185,48 @@ async function startServer() {
 
 
 
-  // Shop Name Availability Checking & Rate Limiting
-  const checkShopRateLimits = new Map<string, { count: number; resetAt: number }>();
-  const isShopCheckRateLimited = (ip: string, limit = 60, windowMs = 60000): boolean => {
-    const now = Date.now();
-    const record = checkShopRateLimits.get(ip) || { count: 0, resetAt: now + windowMs };
-    if (now > record.resetAt) {
-      record.count = 1;
-      record.resetAt = now + windowMs;
-      checkShopRateLimits.set(ip, record);
-      return false;
-    }
-    record.count += 1;
-    checkShopRateLimits.set(ip, record);
-    return record.count > limit;
-  };
-
-  const normalizeShopName = (name: string): string => {
-    if (!name || typeof name !== 'string') return '';
-    return name
-      .toLowerCase()
-      .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
-      .trim()
-      .replace(/\s+/g, ' ');
-  };
-
-  // 4. Live Check Shop Name Availability API (Pre-Auth with rate limiting)
+  // Shop Name Availability Check API (rate-limited, returns only availability)
   app.post('/api/check-shop-name', async (req, res) => {
     try {
-      const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || 'unknown';
-      if (isShopCheckRateLimited(clientIp, 60, 60000)) {
+      const ipHash = sha256Short(getClientIp(req));
+      const limit = await rateLimit(`shop_check:${ipHash}`, 30, 15 * 60 * 1000, 'apiRateLimits');
+      if (!limit.allowed) {
         return res.status(429).json({
+          ok: false,
           available: false,
-          error: 'Too many requests. Please wait a moment before trying again.',
+          code: 'rate_limited',
+          message: 'Too many requests. Please wait before trying again.',
+          retryAfterSeconds: limit.retryAfterSeconds,
         });
       }
 
-      const rawName = (req.body?.shopName || req.body?.name || '').trim();
-      const shopNameKey = normalizeShopName(rawName);
+      const rawName = String(req.body?.shopName || req.body?.name || '').trim();
+      const shopNameKey = rawName
+        .toLowerCase()
+        .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
+        .trim()
+        .replace(/\s+/g, ' ');
 
       if (!shopNameKey || shopNameKey.length < 2) {
         return res.status(400).json({
+          ok: false,
           available: false,
-          shopNameKey,
           error: 'Shop name must be at least 2 characters long.',
         });
       }
 
-      const excludeUid = req.body?.excludeUid;
-
-      // Check Firestore REST reservation document
-      const docUrl = `https://firestore.googleapis.com/v1/projects/sky-automation-reseller/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/shopNames/${encodeURIComponent(shopNameKey)}?key=AIzaSyBXbIRN0gBpQvP2l5ReztrUkC054PBwZIE`;
-
-      const response = await fetch(docUrl);
-      if (response.status === 404) {
-        return res.json({
-          available: true,
-          shopNameKey,
-          message: 'Shop name is available',
-        });
-      }
-
-      if (response.ok) {
-        const docData = await response.json();
-        const existingUid = docData.fields?.uid?.stringValue;
-
-        if (excludeUid && existingUid === excludeUid) {
-          return res.json({
-            available: true,
-            shopNameKey,
-            isOwn: true,
-            message: 'Shop name is available',
-          });
-        }
-
-        return res.json({
-          available: false,
-          shopNameKey,
-          message: 'This shop name is already taken. Please choose a different name.',
-        });
-      }
-
-      if (response.status === 401 || response.status === 403) {
-        return res.json({
-          available: true,
-          deferred: true,
-          shopNameKey,
-          message: 'Will confirm final availability on submit',
-        });
-      }
-
-      // Return fail-safe with deferred verification on submit
+      const db = getAdminDb();
+      const snap = await db.collection('shopNames').doc(shopNameKey).get();
       return res.json({
-        available: true,
-        deferred: true,
-        shopNameKey,
-        message: 'Could not verify the name live, will be checked again on submit',
+        ok: true,
+        available: !snap.exists,
       });
     } catch (err: any) {
-      console.error('[ShopName] Check error:', err);
-      res.status(500).json({
+      console.error('[ShopName] Check error:', err?.message || err);
+      return res.status(500).json({
+        ok: false,
         available: false,
-        error: 'Could not verify the name, will be checked again on submit',
+        error: 'Could not verify the shop name right now. Please try again.',
       });
     }
   });
@@ -396,6 +342,22 @@ async function startServer() {
   // AI Marketing Copywriting & Caption Generation API
   app.post(['/api/ai-generate-copy', '/api/ai/generate-copy'], async (req, res) => {
     try {
+      const caller = await requireApprovedUser(req);
+      const limit = await rateLimit(`ai:${caller.uid}`, 20, 60 * 60 * 1000, 'apiRateLimits');
+      if (!limit.allowed) {
+        return res.status(429).json({
+          ok: false,
+          code: 'rate_limited',
+          message: 'Too many requests. Please try again later.',
+          retryAfterSeconds: limit.retryAfterSeconds,
+        });
+      }
+    } catch (authErr: any) {
+      return sendAuthError(res, authErr, 'Please sign in again.');
+    }
+
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
       const {
         productName,
         categoryName,
@@ -412,10 +374,33 @@ async function startServer() {
         shopName = 'ReSellBD Shop',
         contactNumber = '',
         customPrompt = '',
-      } = req.body;
+      } = body;
 
-      if (!productName) {
-        return res.status(400).json({ error: 'Product name is required' });
+      if (!productName || typeof productName !== 'string' || !productName.trim()) {
+        return res.status(400).json({
+          ok: false,
+          code: 'invalid_argument',
+          message: 'Product name is required.',
+        });
+      }
+
+      const totalPromptLength =
+        String(productName || '').length +
+        String(categoryName || '').length +
+        String(warranty || '').length +
+        String(description || '').length +
+        String(features || '').length +
+        String(targetAudience || '').length +
+        String(shopName || '').length +
+        String(contactNumber || '').length +
+        String(customPrompt || '').length;
+
+      if (String(customPrompt || '').length > 2000 || totalPromptLength > 2000) {
+        return res.status(400).json({
+          ok: false,
+          code: 'invalid_argument',
+          message: 'Prompt is too long. Maximum allowed length is 2000 characters.',
+        });
       }
 
       const finalSellingPrice = sellingPrice || retailPrice || resellerPrice || 0;
