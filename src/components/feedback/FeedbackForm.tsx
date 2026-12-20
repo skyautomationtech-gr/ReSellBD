@@ -222,10 +222,11 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
       // Send admin notice
       try {
         await addDoc(collection(db, 'notices'), {
-          type: 'announcement',
+          type: 'reseller_feedback',
           title: `New Reseller ${type} [${generatedRefId}]`,
           message: `${user.fullName} submitted a ${type} (${category}): "${title.trim()}".`,
-          targetAudience: 'all',
+          targetAudience: 'admin',
+          targetResellerId: null,
           publishedBy: user.uid,
           publishedByName: user.fullName,
           createdAt: serverTimestamp(),

@@ -228,10 +228,11 @@ export const SupportTicketForm: React.FC<SupportTicketFormProps> = ({
       // Send admin notice in Firestore
       try {
         await addDoc(collection(db, 'notices'), {
-          type: 'maintenance',
+          type: 'reseller_support',
           title: `New Support Ticket [${generatedTicketId}] (${priority.toUpperCase()})`,
           message: `${user.fullName} (${user.shopName || 'Reseller'}) raised ticket: "${subject.trim()}". Category: ${category}. Priority: ${priority}`,
-          targetAudience: 'all',
+          targetAudience: 'admin',
+          targetResellerId: null,
           publishedBy: user.uid,
           publishedByName: user.fullName,
           createdAt: serverTimestamp(),

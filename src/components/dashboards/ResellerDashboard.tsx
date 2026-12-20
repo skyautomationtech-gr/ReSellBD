@@ -21,6 +21,7 @@ import { AccessLockedModal } from '../auth/AccessLockedModal';
 import { AnimatedCounter } from '../common/AnimatedCounter';
 import { resetAppScroll } from '../../utils/scrollToTop';
 import { formatResellerId } from '../../lib/resellerIdHelper';
+import { getResellerNoticeQueries } from '../../lib/notificationHelper';
 import {
   getResolvedNotificationPrefs,
   NOTIFICATION_PREFS_EVENT,
@@ -266,9 +267,11 @@ export const ResellerDashboard: React.FC<ResellerDashboardProps> = ({ user, onLo
       setPendingCommission(pendingCommSum);
 
       // 3. Unread Notifications
-      const [noticesSnap, readsSnap] = await Promise.all([
-        getDocs(collection(db, 'notices')),
-        getDocs(collection(db, 'noticeReads')),
+      const { publicQuery, targetedQuery } = getResellerNoticeQueries(user.uid);
+      const [publicSnap, targetedSnap, readsSnap] = await Promise.all([
+        getDocs(publicQuery),
+        getDocs(targetedQuery),
+        getDocs(query(collection(db, 'noticeReads'), where('resellerId', '==', user.uid))),
       ]);
 
       const reads = new Set<string>();
@@ -279,13 +282,16 @@ export const ResellerDashboard: React.FC<ResellerDashboardProps> = ({ user, onLo
         }
       });
 
+      const mergedNotices = new Map<string, any>();
+      publicSnap.forEach((docN) => mergedNotices.set(docN.id, docN.data()));
+      targetedSnap.forEach((docN) => mergedNotices.set(docN.id, docN.data()));
+
       const resolvedPrefs = getResolvedNotificationPrefs(user);
       let unreadCount = 0;
-      noticesSnap.forEach((docN) => {
-        const n = docN.data();
+      mergedNotices.forEach((n, noticeId) => {
         if (n.targetAudience === 'all' || n.targetResellerId === user.uid) {
           if (
-            !reads.has(docN.id) &&
+            !reads.has(noticeId) &&
             shouldDisplayNotificationForUser(n.type, resolvedPrefs, n.metadata, n.priority)
           ) {
             unreadCount++;

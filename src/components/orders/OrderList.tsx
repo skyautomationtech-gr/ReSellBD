@@ -592,7 +592,14 @@ export const OrderList: React.FC<OrderListProps> = ({ user }) => {
       fetchOrders();
     } catch (err: any) {
       console.error('Status update error:', err);
-      setActionError(err.message || 'Failed to update order status.');
+      const isPermDenied =
+        err?.code === 'permission-denied' ||
+        String(err?.message || '').toLowerCase().includes('missing or insufficient permissions');
+      if (isPermDenied && newStatus === 'delivered') {
+        setActionError('You need both Orders and Wallet permission to deliver orders.');
+      } else {
+        setActionError(err.message || 'Failed to update order status.');
+      }
     } finally {
       setUpdatingStatusId(null);
     }

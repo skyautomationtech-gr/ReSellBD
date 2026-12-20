@@ -20,6 +20,7 @@ import { handleResellerStatusEmailRequest } from './_resellerEmail.js';
 import {
   handleResolveLogin,
   handleFinalizeRegistration,
+  handleCheckMobile,
 } from './_lib/authHandlers.js';
 import { getAdminDb } from './_lib/adminApp.js';
 import {
@@ -96,10 +97,11 @@ app.post('/api/otp/super-admin/verify', handleSuperAdminVerify);
 app.post('/api/otp/super-admin/clear', handleSuperAdminClear);
 
 // ==========================================
-// 0A. AUTH LOGIN RESOLUTION & REGISTRATION FINALIZATION
+// 0A. AUTH LOGIN RESOLUTION, REGISTRATION FINALIZATION & MOBILE CHECK
 // ==========================================
 app.post('/api/auth/resolve-login', handleResolveLogin);
 app.post('/api/auth/finalize-registration', handleFinalizeRegistration);
+app.post('/api/auth/check-mobile', handleCheckMobile);
 
 // ==========================================
 // 0B. ADMIN ACCOUNT CREATION & WELCOME EMAIL

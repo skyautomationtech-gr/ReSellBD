@@ -1,6 +1,5 @@
 import { httpsCallable } from 'firebase/functions';
-import { collection, getDocs, limit, query, where } from 'firebase/firestore';
-import { auth, db, functions } from './firebase';
+import { auth, functions } from './firebase';
 import { normalizeShopName } from '../utils/shopName';
 
 export interface CheckShopNameResult {
@@ -10,33 +9,8 @@ export interface CheckShopNameResult {
   isOwn?: boolean;
 }
 
-async function checkShopNameInFirestore(shopNameKey: string, excludeUid?: string): Promise<CheckShopNameResult | null> {
-  if (!auth.currentUser) return null;
-  try {
-    const q = query(collection(db, 'users'), where('shopNameKey', '==', shopNameKey), limit(5));
-    const snap = await getDocs(q);
-    if (snap.empty) {
-      return { available: true, shopNameKey, message: 'Shop name is available' };
-    }
-    const others = snap.docs.filter((d) => !excludeUid || d.id !== excludeUid);
-    if (others.length === 0) {
-      return { available: true, shopNameKey, isOwn: true, message: 'Shop name is available' };
-    }
-    return {
-      available: false,
-      shopNameKey,
-      message: 'This shop name is already taken. Please choose a different name.',
-    };
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Live check for shop name uniqueness across all resellers.
- * 1. If user is already signed in, queries Firestore users collection directly.
- * 2. Calls Express/Vercel API '/api/check-shop-name' (avoids Cloud Functions 404 on Spark Free Plan).
- * 3. If API is unavailable, falls back to Cloud Function 'checkShopName' if deployed.
+ * Live check for shop name uniqueness across all resellers via /api/check-shop-name.
  */
 export async function checkShopNameAvailability(
   name: string,
@@ -53,13 +27,6 @@ export async function checkShopNameAvailability(
     };
   }
 
-  // 1. Authenticated direct Firestore check (most accurate when user is logged in)
-  const fsResult = await checkShopNameInFirestore(shopNameKey, excludeUid);
-  if (fsResult) {
-    return fsResult;
-  }
-
-  // 2. Try server Express / Vercel API (safe for Spark Free Plan & pre-auth registration)
   try {
     const res = await fetch('/api/check-shop-name', {
       method: 'POST',
@@ -70,40 +37,20 @@ export async function checkShopNameAvailability(
     const contentType = res.headers.get('content-type') || '';
     if (contentType.includes('application/json') && res.ok) {
       const data = await res.json();
-      return {
-        available: !!data.available,
-        shopNameKey,
-        message: data.message,
-        isOwn: data.isOwn,
-      };
+      if (typeof data?.available === 'boolean') {
+        return {
+          available: data.available,
+          shopNameKey,
+          message: data.message,
+          isOwn: data.isOwn,
+        };
+      }
     }
   } catch (proxyErr) {
     console.warn('API /api/check-shop-name check failed:', proxyErr);
   }
 
-  // 3. Try Cloud Function fallback (if deployed on Blaze)
-  try {
-    const checkCallable = httpsCallable<
-      { name: string; excludeUid?: string },
-      CheckShopNameResult
-    >(functions, 'checkShopName');
-
-    const res = await checkCallable({ name: cleanName, excludeUid });
-    if (res.data) {
-      return res.data;
-    }
-  } catch (fnErr: any) {
-    if (fnErr.code === 'already-exists') {
-      return {
-        available: false,
-        shopNameKey,
-        message: 'This shop name is already taken. Please choose a different name.',
-      };
-    }
-  }
-
-  // 4. Fail-safe trigger: return deferred result instead of throwing if network/offline
-  throw new Error('Could not verify the name, will be checked again on submit');
+  throw new Error('Could not check the shop name. Try again.');
 }
 
 /**
@@ -122,9 +69,9 @@ export async function updateShopNameAtomic(
 
   const effectiveUid = targetUid || auth.currentUser?.uid;
 
-  // Check uniqueness in Firestore directly first when signed in (works seamlessly on Spark Free Plan)
-  const fsCheck = await checkShopNameInFirestore(newKey, effectiveUid);
-  if (fsCheck && !fsCheck.available) {
+  // Check uniqueness via server API first
+  const apiCheck = await checkShopNameAvailability(cleanName, effectiveUid);
+  if (!apiCheck.available) {
     throw new Error('This shop name is already taken. Please choose a different name.');
   }
 

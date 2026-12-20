@@ -1,0 +1,524 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isSuperAdminEmail() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'skyautomationtech@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isSuperAdminEmail() ||
+        ('role' in request.auth.token && request.auth.token.role in ['admin', 'super_admin']) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         'role' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'super_admin'])
+      );
+    }
+
+    function isApproved() {
+      return isSignedIn() && (
+        isSuperAdminEmail() ||
+        ('role' in request.auth.token && request.auth.token.role in ['admin', 'super_admin']) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         'status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'approved')
+      );
+    }
+
+    // Two-step OTP verified session check:
+    // 1. Checks Firebase Auth Custom Claims (Production Cloud Function claims: otpSession & otpExpiresAt)
+    // 2. OR checks verified adminSessions document (active 12-hour session)
+    function isOtpVerified() {
+      return isSignedIn() && (
+        ('otpSession' in request.auth.token &&
+         request.auth.token.otpSession != null &&
+         'otpExpiresAt' in request.auth.token &&
+         request.auth.token.otpExpiresAt != null &&
+         request.time.toMillis() < request.auth.token.otpExpiresAt) ||
+        (exists(/databases/$(database)/documents/adminSessions/$(request.auth.uid)) &&
+         'expiresAt' in get(/databases/$(database)/documents/adminSessions/$(request.auth.uid)).data &&
+         request.time.toMillis() < get(/databases/$(database)/documents/adminSessions/$(request.auth.uid)).data.expiresAt)
+      );
+    }
+
+    // Super Admin requires BOTH the Super Admin identity AND an active OTP-verified session
+    // (A Super Admin who signed in with password only has NO Super Admin powers until OTP is verified)
+    function isSuperAdmin() {
+      return isSignedIn() &&
+        (
+          isSuperAdminEmail() ||
+          ('role' in request.auth.token && request.auth.token.role == 'super_admin') ||
+          (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+           'role' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'super_admin')
+        ) &&
+        isOtpVerified();
+    }
+
+    // Session validity check:
+    // Compares request.auth.token.auth_time (in seconds) with user's sessionsValidFrom (in milliseconds).
+    // Uses +10000ms buffer to account for sub-second rounding differences in auth_time.
+    function isSessionValid() {
+      return isSignedIn() && (
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        !('sessionsValidFrom' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sessionsValidFrom == null ||
+        (
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sessionsValidFrom is timestamp &&
+          (request.auth.token.auth_time * 1000 + 10000) >= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sessionsValidFrom.toMillis()
+        ) ||
+        (
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sessionsValidFrom is int &&
+          (request.auth.token.auth_time * 1000 + 10000) >= get(/databases/$(database)/documents/users/$(request.auth.uid)).data.sessionsValidFrom
+        )
+      );
+    }
+
+    function touchesLockedResellerField() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny([
+        'shopName', 'shopNameKey', 'email', 'dob', 'documentType',
+        'nidNumber', 'nidUrl', 'nidFrontUrl', 'nidBackUrl',
+        'birthCertificateUrl', 'birthCertificateNumber',
+        'payoutMethods', 'payoutMethod', 'accountNumber', 'accountHolderName',
+        'bankName', 'branchName', 'routingNumber',
+        'bkashNumber', 'nagadNumber', 'rocketNumber', 'upayNumber',
+        'plainPassword'
+      ]);
+    }
+
+    function isValidSecurityPrefs() {
+      return !('securityPrefs' in request.resource.data) ||
+        (request.resource.data.securityPrefs is map &&
+         request.resource.data.securityPrefs.keys().hasOnly([
+           'loginAlertsEnabled', 'newDeviceAlertsEnabled', 'alertChannels',
+           'sessionTimeoutMinutes', 'sessionTimeoutAction', 'updatedAt'
+         ]) &&
+         (!('sessionTimeoutMinutes' in request.resource.data.securityPrefs) ||
+          request.resource.data.securityPrefs.sessionTimeoutMinutes in [0, 15, 30, 60, 240]) &&
+         (!('sessionTimeoutAction' in request.resource.data.securityPrefs) ||
+          request.resource.data.securityPrefs.sessionTimeoutAction in ['lock', 'logout']));
+    }
+
+    // Users collection rules
+    match /users/{userId} {
+      allow read, list: if isSignedIn();
+
+      // Creating users:
+      // 1. Standard self-registration as 'reseller' with initial 'pending' status (no privileged fields allowed).
+      // 2. OTP-verified Super Admin (sole owner) creating an 'admin' account on Spark Free Plan.
+      allow create: if isSignedIn() && (
+        (
+          request.auth.uid == userId &&
+          request.resource.data.role == 'reseller' &&
+          request.resource.data.status == 'pending' &&
+          !('permissions' in request.resource.data) &&
+          !('createdBy' in request.resource.data) &&
+          !('mustChangePassword' in request.resource.data) &&
+          !('adminId' in request.resource.data) &&
+          !('rejectReason' in request.resource.data) &&
+          !('suspensionType' in request.resource.data) &&
+          !('approvedAt' in request.resource.data) &&
+          !('sessionsValidFrom' in request.resource.data) &&
+          !('lastStatusEmailFor' in request.resource.data) &&
+          !('plainPassword' in request.resource.data)
+        ) ||
+        (
+          isSuperAdmin() &&
+          isSuperAdminEmail() &&
+          request.resource.data.role == 'admin' &&
+          request.resource.data.status in ['approved', 'pending'] &&
+          request.resource.data.createdBy == request.auth.uid &&
+          request.resource.data.mustChangePassword == true &&
+          request.resource.data.email.lower() != 'skyautomationtech@gmail.com'
+        )
+      );
+
+      // Updating users:
+      // Clients can NEVER modify: role, status, permissions, createdBy, mustChangePassword, adminId
+      // (except Super Admin managing admins/resellers, or an admin completing forced first-login password change).
+      allow update: if isSignedIn() && isSessionValid() && (
+        // Sole Super Admin (owner with OTP session) updating another user's profile, role ('reseller' <-> 'admin'), status, or permissions
+        (isSuperAdmin() &&
+         isSuperAdminEmail() &&
+         (!('email' in resource.data) || !(resource.data.email is string) || resource.data.email.lower() != 'skyautomationtech@gmail.com') &&
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy']) &&
+         (!('plainPassword' in request.resource.data) || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['plainPassword'])) &&
+         request.resource.data.role in ['reseller', 'admin'] &&
+         (!('email' in request.resource.data) || !(request.resource.data.email is string) || request.resource.data.email.lower() != 'skyautomationtech@gmail.com')
+        ) ||
+        // Sole Super Admin updating their own profile (role, adminId, createdBy remain locked)
+        (isSuperAdmin() &&
+         isSuperAdminEmail() &&
+         request.auth.uid == userId &&
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+           'role', 'adminId', 'createdBy'
+         ]) &&
+         (!('plainPassword' in request.resource.data) || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['plainPassword']))
+        ) ||
+        // Non-email fallback Super Admin updating operational profile data (role/adminId/createdBy locked)
+        (isSuperAdmin() &&
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+           'role', 'adminId', 'createdBy'
+         ]) &&
+         (!('plainPassword' in request.resource.data) || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['plainPassword'])) &&
+         (!('email' in resource.data) || !(resource.data.email is string) || resource.data.email.lower() != 'skyautomationtech@gmail.com')
+        ) ||
+        // Admin or Reseller completing mandatory password change (can ONLY clear mustChangePassword)
+        (request.auth.uid == userId &&
+         resource.data.role in ['admin', 'reseller'] &&
+         resource.data.mustChangePassword == true &&
+         request.resource.data.mustChangePassword == false &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'mustChangePassword', 'passwordChangedAt', 'updatedAt'
+         ])
+        ) ||
+        // Normal Admin performing reseller moderation ONLY (cannot modify locked identity/payout/role/permission fields)
+        (isAdmin() &&
+         !isSuperAdmin() &&
+         resource.data.role == 'reseller' &&
+         request.resource.data.role == 'reseller' &&
+         !touchesLockedResellerField() &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'status', 'rejectReason', 'rejectedSections', 'approvedAt', 'approvedBy',
+           'suspensionType', 'suspensionReason', 'suspendedUntil', 'suspendedAt', 'suspendedBy',
+           'reactivatedAt', 'reactivatedBy', 'updatedAt'
+         ])
+        ) ||
+        // Authorized Admin (manage_commission permission) setting customCommissionRate on a reseller
+        (isAdmin() &&
+         !isSuperAdmin() &&
+         resource.data.role == 'reseller' &&
+         request.resource.data.role == 'reseller' &&
+         !touchesLockedResellerField() &&
+         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+         'manage_commission' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.permissions &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'customCommissionRate', 'updatedAt'
+         ])
+        ) ||
+        // User updating their own non-privileged, non-locked profile details
+        (request.auth.uid == userId &&
+         !touchesLockedResellerField() &&
+         isValidSecurityPrefs() &&
+         !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+           'role', 'status', 'permissions', 'createdBy', 'mustChangePassword', 'adminId',
+           'resellerId', 'emailVerified', 'emailVerifiedAt', 'rejectReason', 'suspensionType', 'approvedAt',
+           'sessionsValidFrom', 'lastStatusEmailFor', 'plainPassword'
+         ])
+        ) ||
+        // User marking their own registered email as verified (cannot unset or touch locked email)
+        (request.auth.uid == userId &&
+         !touchesLockedResellerField() &&
+         request.resource.data.emailVerified == true &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'emailVerified', 'emailVerifiedAt', 'updatedAt'
+         ])
+        ) ||
+        // Automated status email delivery stamp (can ONLY touch lastStatusEmailFor map on reseller accounts)
+        ((isAdmin() || request.auth.uid == userId) &&
+         resource.data.role == 'reseller' &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastStatusEmailFor']) &&
+         request.resource.data.lastStatusEmailFor is map
+        )
+      );
+
+      // Deleting users: Super Admin document can NEVER be deleted by anyone from client. Other accounts only by Super Admin with OTP.
+      allow delete: if isSignedIn() && isSuperAdmin() && resource.data.email.lower() != 'skyautomationtech@gmail.com';
+
+      // Login History subcollection
+      match /loginHistory/{historyId} {
+        allow read, list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow create: if isSignedIn() && request.auth.uid == userId;
+        allow update, delete: if false;
+      }
+
+      // Devices subcollection: user can manage their devices, Admin can view/revoke
+      match /devices/{deviceId} {
+        allow read, list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+        allow create, update, delete: if isSignedIn() && (
+          (request.auth.uid == userId) || isAdmin()
+        );
+      }
+
+      // Internal Admin Notes subcollection: strictly visible & writable by Admin / Super Admin only
+      match /internalNotes/{noteId} {
+        allow read, list, create, update, delete: if isAdmin();
+      }
+    }
+
+    // Policy Pages collection rules (terms, privacy, rules, etc.)
+    match /policyPages/{policyId} {
+      allow read, list: if true;
+      allow write: if isAdmin();
+    }
+
+    // Products collection rules (Read for all, Write for Admin)
+    match /products/{productId} {
+      allow read, list: if true;
+      allow write: if isAdmin();
+    }
+
+    // Orders collection rules (Only approved users with valid non-revoked session can create)
+    match /orders/{orderId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if isApproved() && isSessionValid();
+      allow update: if isAdmin() && isSessionValid();
+      // Deleting orders is strictly restricted to verified Super Admin
+      allow delete: if isSuperAdmin() && isSessionValid();
+    }
+
+    // Wallets & Transactions
+    match /wallets/{walletId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        request.auth.uid == walletId ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow write: if (isApproved() || isAdmin()) && isSessionValid();
+    }
+
+    match /transactions/{transactionId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if (isApproved() || isAdmin()) && isSessionValid();
+      allow update: if isAdmin() && isSessionValid();
+      // Deleting transactions is strictly restricted to verified Super Admin
+      allow delete: if isSuperAdmin() && isSessionValid();
+    }
+
+    // Withdrawal Requests: Approvals require Admin/SuperAdmin; Deleting requires Super Admin
+    match /withdrawalRequests/{requestId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if isApproved() && isSessionValid();
+      allow update: if (isSuperAdmin() || isAdmin()) && isSessionValid();
+      allow delete: if isSuperAdmin() && isSessionValid();
+    }
+
+    // Commission Settings: Strictly Super Admin only
+    match /commissionSettings/{settingId} {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    // Company & System Settings: Strictly Super Admin only
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    match /systemSettings/{settingId} {
+      allow read: if true;
+      allow write: if isSuperAdmin();
+    }
+
+    // Support Tickets (Only approved)
+    match /supportTickets/{ticketId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if isApproved() && isSessionValid();
+      allow update: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      ) && isSessionValid();
+      allow delete: if isAdmin() && isSessionValid();
+    }
+
+    // Product Reviews (Only approved)
+    match /productReviews/{reviewId} {
+      allow read, list: if true;
+      allow create: if isApproved();
+      allow update, delete: if isAdmin();
+    }
+
+    // Other collections (Admin writes)
+    match /categories/{categoryId} { allow read: if true; allow write: if isAdmin(); }
+    match /brands/{brandId} { allow read: if true; allow write: if isAdmin(); }
+    match /counters/{counterId} { allow read: if true; allow write: if isAdmin(); }
+    match /notices/{noticeId} {
+      allow read: if true;
+      allow write: if isAdmin();
+      allow create: if isSignedIn() &&
+        request.resource.data.type == 'change_request' &&
+        request.resource.data.targetAudience == 'admin' &&
+        request.resource.data.publishedBy == request.auth.uid;
+    }
+    match /notifications/{notificationId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('resellerUid' in resource.data && resource.data.resellerUid == request.auth.uid) ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid)
+      );
+      allow create: if isSignedIn() && (
+        isAdmin() ||
+        (request.resource.data.type == 'change_request' &&
+         request.resource.data.resellerUid == request.auth.uid)
+      );
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        (('resellerUid' in resource.data && resource.data.resellerUid == request.auth.uid) ||
+         ('userId' in resource.data && resource.data.userId == request.auth.uid)) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
+      );
+      allow delete: if isSuperAdmin();
+    }
+    match /noticeReads/{readId} { allow read: if true; allow write: if isSignedIn(); }
+    match /auditLogs/{logId} { allow read: if isAdmin(); allow write: if isSignedIn(); }
+    match /userSessions/{sessionId} { allow read: if isAdmin(); allow write: if isSignedIn(); }
+    match /appVersion/{versionId} { allow read: if true; allow write: if isAdmin(); }
+    match /policyPages/{pageId} { allow read: if true; allow write: if isAdmin(); }
+    match /faqs/{faqId} { allow read: if true; allow write: if isAdmin(); }
+    match /payoutChangeRequests/{requestId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if isApproved() && isSessionValid() &&
+        (('userId' in request.resource.data && request.resource.data.userId == request.auth.uid) ||
+         ('resellerId' in request.resource.data && request.resource.data.resellerId == request.auth.uid)) &&
+        request.resource.data.status == 'pending';
+      allow update, delete: if isSuperAdmin() && isSessionValid();
+    }
+    match /changeRequests/{requestId} {
+      allow read: if isSignedIn() && (
+        isAdmin() ||
+        ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
+        ('resellerUid' in resource.data && resource.data.resellerUid == request.auth.uid) ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if isSignedIn() && isSessionValid() &&
+        request.resource.data.uid == request.auth.uid &&
+        (!('resellerUid' in request.resource.data) || request.resource.data.resellerUid == request.auth.uid) &&
+        (!('userId' in request.resource.data) || request.resource.data.userId == request.auth.uid) &&
+        (!('resellerId' in request.resource.data) || request.resource.data.resellerId == request.auth.uid) &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.reason is string &&
+        request.resource.data.reason.size() > 0 &&
+        (!('decidedAt' in request.resource.data) || request.resource.data.decidedAt == null) &&
+        (!('decidedBy' in request.resource.data) || request.resource.data.decidedBy == null) &&
+        (!('decisionNote' in request.resource.data) || request.resource.data.decisionNote == null) &&
+        (!('reviewedAt' in request.resource.data) || request.resource.data.reviewedAt == null) &&
+        (!('reviewedBy' in request.resource.data) || request.resource.data.reviewedBy == null) &&
+        (!('adminNote' in request.resource.data) || request.resource.data.adminNote == null);
+      allow update: if isSessionValid() && (
+        isSuperAdmin() ||
+        (isSignedIn() &&
+         (resource.data.uid == request.auth.uid ||
+          resource.data.resellerUid == request.auth.uid ||
+          resource.data.userId == request.auth.uid ||
+          resource.data.resellerId == request.auth.uid) &&
+         resource.data.status == 'pending' &&
+         request.resource.data.status == 'cancelled' &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt', 'updatedAt']))
+      );
+      allow delete: if isSuperAdmin() && isSessionValid();
+    }
+    match /phone_change_requests/{requestId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if isSignedIn() && (request.resource.data.userId == request.auth.uid);
+      allow update, delete: if isAdmin();
+    }
+    match /deactivationRequests/{requestId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if isSignedIn() && (request.resource.data.resellerId == request.auth.uid);
+      allow update, delete: if isAdmin() || (isSignedIn() && 'resellerId' in resource.data && resource.data.resellerId == request.auth.uid && request.resource.data.status == 'cancelled');
+    }
+    match /deletionRequests/{requestId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if isSignedIn() && (request.resource.data.resellerId == request.auth.uid);
+      allow update, delete: if isAdmin() || (isSignedIn() && 'resellerId' in resource.data && resource.data.resellerId == request.auth.uid && request.resource.data.status == 'cancelled');
+    }
+    match /feedback/{feedbackId} { allow read: if isAdmin(); allow write: if isSignedIn(); }
+    match /changelogs/{changelogId} { allow read: if true; allow write: if isAdmin(); }
+
+    match /liveChats/{chatId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow write: if isApproved() || isAdmin();
+
+      match /messages/{messageId} {
+        allow read, list: if isSignedIn() && (
+          isAdmin() ||
+          ('userId' in get(/databases/$(database)/documents/liveChats/$(chatId)).data &&
+           get(/databases/$(database)/documents/liveChats/$(chatId)).data.userId == request.auth.uid) ||
+          ('resellerId' in get(/databases/$(database)/documents/liveChats/$(chatId)).data &&
+           get(/databases/$(database)/documents/liveChats/$(chatId)).data.resellerId == request.auth.uid)
+        );
+        allow write: if isApproved() || isAdmin();
+      }
+    }
+
+    // Super Admin Active Verified Sessions - strictly server-side (Admin SDK only)
+    match /adminSessions/{userId} {
+      allow read, write: if false;
+    }
+
+    // Super Admin Login OTPs - strictly server-side (Admin SDK only)
+    match /adminLoginOtps/{docId} {
+      allow read, write: if false;
+    }
+
+    // Email OTPs collection - strictly server-side (Admin SDK only)
+    match /emailOtps/{docId} {
+      allow read, write: if false;
+    }
+
+    // OTP Rate Limits collection - strictly server-side (Admin SDK only)
+    match /otpRateLimits/{docId} {
+      allow read, write: if false;
+    }
+
+    // Verified email markers - strictly server-side (Admin SDK only)
+    match /verifiedEmails/{docId} {
+      allow read, write: if false;
+    }
+
+    // Unique Shop Name Reservations - strictly server-side / Cloud Functions only
+    match /shopNames/{shopNameKey} {
+      allow read, write: if false;
+    }
+  }
+}

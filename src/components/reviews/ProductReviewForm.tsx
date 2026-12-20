@@ -224,10 +224,11 @@ export const ProductReviewForm: React.FC<ProductReviewFormProps> = ({
       // Send notice notification to Admin
       try {
         await addDoc(collection(db, 'notices'), {
-          type: 'offer',
+          type: 'reseller_review',
           title: `New Product Review (${rating}★)`,
           message: `${displayName.trim()} left a ${rating}-star review on "${selectedOption?.productName || 'Product'}": "${title.trim()}"`,
-          targetAudience: 'all',
+          targetAudience: 'admin',
+          targetResellerId: null,
           publishedBy: user.uid,
           publishedByName: displayName.trim(),
           createdAt: serverTimestamp(),

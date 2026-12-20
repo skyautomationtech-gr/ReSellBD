@@ -13,40 +13,65 @@ service firebase.storage {
 
     function isSuperAdminEmail() {
       return isSignedIn() &&
-        request.auth.token.email != null &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
         request.auth.token.email.lower() == 'skyautomationtech@gmail.com';
+    }
+
+    function isOtpVerified() {
+      return isSignedIn() && (
+        ('otpSession' in request.auth.token &&
+         request.auth.token.otpSession != null &&
+         'otpExpiresAt' in request.auth.token &&
+         request.auth.token.otpExpiresAt != null &&
+         request.time.toMillis() < request.auth.token.otpExpiresAt) ||
+        (firestore.exists(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/adminSessions/$(request.auth.uid)) &&
+         'expiresAt' in firestore.get(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/adminSessions/$(request.auth.uid)).data &&
+         request.time.toMillis() < firestore.get(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/adminSessions/$(request.auth.uid)).data.expiresAt)
+      );
     }
 
     function isSuperAdmin() {
       return isSignedIn() && (
         isSuperAdminEmail() ||
-        request.auth.token.role == 'super_admin' ||
+        ('role' in request.auth.token && request.auth.token.role == 'super_admin') ||
         (firestore.exists(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/users/$(request.auth.uid)) &&
+         'role' in firestore.get(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/users/$(request.auth.uid)).data &&
          firestore.get(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/users/$(request.auth.uid)).data.role == 'super_admin')
-      );
+      ) && isOtpVerified();
     }
 
     function isAdminOrSuperAdmin() {
       return isSignedIn() && (
-        isSuperAdminEmail() ||
-        (request.auth.token.role in ['admin', 'super_admin']) ||
+        isSuperAdmin() ||
+        ('role' in request.auth.token && request.auth.token.role == 'admin') ||
         (firestore.exists(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/users/$(request.auth.uid)) &&
-         firestore.get(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/users/$(request.auth.uid)).data.role in ['admin', 'super_admin'])
+         'role' in firestore.get(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/users/$(request.auth.uid)).data &&
+         firestore.get(/databases/ai-studio-5b67ed85-eca9-4578-81ec-a8f1bfd7298e/documents/users/$(request.auth.uid)).data.role == 'admin')
       );
+    }
+
+    function isAllowedImageType() {
+      return request.resource.contentType in [
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'image/gif'
+      ];
     }
 
     function isValidImageUpload() {
       return request.resource != null &&
         request.resource.size <= 5 * 1024 * 1024 &&
         request.resource.contentType != null &&
-        request.resource.contentType.matches('image/.*');
+        isAllowedImageType();
     }
 
     function isValidSupportUpload() {
       return request.resource != null &&
         request.resource.size <= 5 * 1024 * 1024 &&
         request.resource.contentType != null &&
-        (request.resource.contentType.matches('image/.*') ||
+        (isAllowedImageType() ||
          request.resource.contentType == 'application/pdf');
     }
 

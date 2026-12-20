@@ -31,8 +31,11 @@ export const SecurityPage: React.FC<SecurityPageProps> = ({ user }) => {
   const fetchSecurityData = async () => {
     setLoading(true);
     try {
+      const sessionsQuery = isSuperAdmin
+        ? collection(db, 'userSessions')
+        : query(collection(db, 'userSessions'), where('userId', '==', user.uid));
       const [sessionsSnap, auditSnap] = await Promise.all([
-        getDocs(collection(db, 'userSessions')),
+        getDocs(sessionsQuery),
         isAdminOrSuper ? getDocs(collection(db, 'auditLogs')) : Promise.resolve(null),
       ]);
 

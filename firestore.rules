@@ -28,6 +28,14 @@ service cloud.firestore {
       );
     }
 
+    function hasPermission(perm) {
+      return isAdmin() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        'permissions' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.permissions is list &&
+        perm in get(/databases/$(database)/documents/users/$(request.auth.uid)).data.permissions;
+    }
+
     function isApproved() {
       return isSignedIn() && (
         isSuperAdminEmail() ||
@@ -114,7 +122,7 @@ service cloud.firestore {
 
     // Users collection rules
     match /users/{userId} {
-      allow read, list: if isSignedIn();
+      allow read, list: if isSignedIn() && (request.auth.uid == userId || isAdmin());
 
       // Creating users:
       // 1. Standard self-registration as 'reseller' with initial 'pending' status (no privileged fields allowed).
@@ -142,6 +150,8 @@ service cloud.firestore {
           request.resource.data.status in ['approved', 'pending'] &&
           request.resource.data.createdBy == request.auth.uid &&
           request.resource.data.mustChangePassword == true &&
+          'email' in request.resource.data &&
+          request.resource.data.email is string &&
           request.resource.data.email.lower() != 'skyautomationtech@gmail.com'
         )
       );
@@ -215,8 +225,9 @@ service cloud.firestore {
          isValidSecurityPrefs() &&
          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
            'role', 'status', 'permissions', 'createdBy', 'mustChangePassword', 'adminId',
-           'resellerId', 'emailVerified', 'emailVerifiedAt', 'rejectReason', 'suspensionType', 'approvedAt',
-           'sessionsValidFrom', 'lastStatusEmailFor', 'plainPassword'
+           'resellerId', 'resellerCode', 'customCommissionRate', 'emailVerified', 'emailVerifiedAt',
+           'rejectReason', 'suspensionType', 'approvedAt', 'sessionsValidFrom', 'lastStatusEmailFor',
+           'plainPassword'
          ])
         ) ||
         // User marking their own registered email as verified (cannot unset or touch locked email)
@@ -236,7 +247,8 @@ service cloud.firestore {
       );
 
       // Deleting users: Super Admin document can NEVER be deleted by anyone from client. Other accounts only by Super Admin with OTP.
-      allow delete: if isSignedIn() && isSuperAdmin() && resource.data.email.lower() != 'skyautomationtech@gmail.com';
+      allow delete: if isSignedIn() && isSuperAdmin() &&
+        (!('email' in resource.data) || !(resource.data.email is string) || resource.data.email.lower() != 'skyautomationtech@gmail.com');
 
       // Login History subcollection
       match /loginHistory/{historyId} {
@@ -271,15 +283,43 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Orders collection rules (Only approved users with valid non-revoked session can create)
+    // Orders collection rules
     match /orders/{orderId} {
       allow read, list: if isSignedIn() && (
         isAdmin() ||
         ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
         ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
       );
-      allow create: if isApproved() && isSessionValid();
-      allow update: if isAdmin() && isSessionValid();
+      allow create: if isApproved() && isSessionValid() &&
+        request.resource.data.resellerId == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        (!('commissionCredited' in request.resource.data) || request.resource.data.commissionCredited == false) &&
+        (!('creditedCommissionAmount' in request.resource.data) || request.resource.data.creditedCommissionAmount == 0) &&
+        (!('stockDeducted' in request.resource.data) || request.resource.data.stockDeducted == false) &&
+        request.resource.data.quantity is number &&
+        request.resource.data.quantity > 0 &&
+        request.resource.data.totalAmount is number &&
+        request.resource.data.totalAmount > 0 &&
+        (!('sellAmount' in request.resource.data) || (request.resource.data.sellAmount is number && request.resource.data.sellAmount >= 0));
+      allow update: if isSessionValid() && (
+        isSuperAdmin() ||
+        hasPermission('manage_orders') ||
+        (isSignedIn() &&
+         'resellerId' in resource.data &&
+         resource.data.resellerId == request.auth.uid &&
+         resource.data.status == 'pending' &&
+         request.resource.data.status == 'cancelled' &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'status', 'updatedAt', 'cancelledBy', 'cancellationReason'
+         ])) ||
+        (isSignedIn() &&
+         'resellerId' in resource.data &&
+         resource.data.resellerId == request.auth.uid &&
+         (!('invoiceNumber' in resource.data) || resource.data.invoiceNumber == null || resource.data.invoiceNumber == '') &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+           'invoiceNumber', 'invoiceGeneratedAt', 'updatedAt'
+         ]))
+      );
       // Deleting orders is strictly restricted to verified Super Admin
       allow delete: if isSuperAdmin() && isSessionValid();
     }
@@ -289,10 +329,20 @@ service cloud.firestore {
       allow read, list: if isSignedIn() && (
         isAdmin() ||
         request.auth.uid == walletId ||
-        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
         ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
       );
-      allow write: if (isApproved() || isAdmin()) && isSessionValid();
+      allow create: if isSessionValid() && (
+        isSuperAdmin() ||
+        hasPermission('manage_wallet') ||
+        (isApproved() &&
+         walletId == request.auth.uid &&
+         request.resource.data.resellerId == request.auth.uid &&
+         request.resource.data.balance == 0 &&
+         request.resource.data.totalEarned == 0 &&
+         request.resource.data.totalWithdrawn == 0)
+      );
+      allow update: if isSessionValid() && (isSuperAdmin() || hasPermission('manage_wallet'));
+      allow delete: if false;
     }
 
     match /transactions/{transactionId} {
@@ -301,22 +351,34 @@ service cloud.firestore {
         ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
         ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
       );
-      allow create: if (isApproved() || isAdmin()) && isSessionValid();
-      allow update: if isAdmin() && isSessionValid();
-      // Deleting transactions is strictly restricted to verified Super Admin
-      allow delete: if isSuperAdmin() && isSessionValid();
+      allow create: if isSessionValid() && (
+        isSuperAdmin() ||
+        hasPermission('manage_wallet') ||
+        (isApproved() &&
+         request.resource.data.resellerId == request.auth.uid &&
+         request.resource.data.status == 'pending' &&
+         request.resource.data.type in ['deposit', 'withdrawal'] &&
+         request.resource.data.amount is number &&
+         request.resource.data.amount > 0)
+      );
+      allow update: if isSessionValid() && (isSuperAdmin() || hasPermission('manage_wallet'));
+      allow delete: if false;
     }
 
-    // Withdrawal Requests: Approvals require Admin/SuperAdmin; Deleting requires Super Admin
+    // Withdrawal Requests: Owner creates pending, manage_wallet Admin / Super Admin updates, no client deletes
     match /withdrawalRequests/{requestId} {
       allow read, list: if isSignedIn() && (
         isAdmin() ||
         ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
         ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
       );
-      allow create: if isApproved() && isSessionValid();
-      allow update: if (isSuperAdmin() || isAdmin()) && isSessionValid();
-      allow delete: if isSuperAdmin() && isSessionValid();
+      allow create: if isApproved() && isSessionValid() &&
+        request.resource.data.resellerId == request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        request.resource.data.amount is number &&
+        request.resource.data.amount > 0;
+      allow update: if isSessionValid() && (isSuperAdmin() || hasPermission('manage_wallet'));
+      allow delete: if false;
     }
 
     // Commission Settings: Strictly Super Admin only
@@ -336,14 +398,17 @@ service cloud.firestore {
       allow write: if isSuperAdmin();
     }
 
-    // Support Tickets (Only approved)
+    // Support Tickets (Only approved; SupportTicketForm creates with status 'open')
     match /supportTickets/{ticketId} {
       allow read, list: if isSignedIn() && (
         isAdmin() ||
         ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
         ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
       );
-      allow create: if isApproved() && isSessionValid();
+      allow create: if isApproved() && isSessionValid() &&
+        (('userId' in request.resource.data && request.resource.data.userId == request.auth.uid) ||
+         ('resellerId' in request.resource.data && request.resource.data.resellerId == request.auth.uid)) &&
+        request.resource.data.status in ['open', 'pending'];
       allow update: if isSignedIn() && (
         isAdmin() ||
         ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
@@ -364,12 +429,31 @@ service cloud.firestore {
     match /brands/{brandId} { allow read: if true; allow write: if isAdmin(); }
     match /counters/{counterId} { allow read: if true; allow write: if isAdmin(); }
     match /notices/{noticeId} {
-      allow read: if true;
-      allow write: if isAdmin();
-      allow create: if isSignedIn() &&
+      allow read, list: if (
+        (!('type' in resource.data) || !(resource.data.type in ['change_request', 'change_request_decision', 'security_alert'])) &&
+        (!('targetAudience' in resource.data) || resource.data.targetAudience in ['all', 'reseller']) &&
+        (!('targetResellerId' in resource.data) || resource.data.targetResellerId == null || (isSignedIn() && resource.data.targetResellerId == request.auth.uid))
+      ) ||
+      isAdmin() ||
+      (isSignedIn() && 'targetResellerId' in resource.data && resource.data.targetResellerId == request.auth.uid);
+      allow create: if isAdmin() || (
+        isSignedIn() &&
         request.resource.data.type == 'change_request' &&
         request.resource.data.targetAudience == 'admin' &&
-        request.resource.data.publishedBy == request.auth.uid;
+        request.resource.data.publishedBy == request.auth.uid
+      ) || (
+        isApproved() &&
+        request.resource.data.targetAudience == 'admin' &&
+        request.resource.data.publishedBy == request.auth.uid &&
+        request.resource.data.type in [
+          'new_order',
+          'reseller_activity',
+          'reseller_feedback',
+          'reseller_review',
+          'reseller_support'
+        ]
+      );
+      allow update, delete: if isAdmin();
     }
     match /notifications/{notificationId} {
       allow read, list: if isSignedIn() && (
@@ -390,11 +474,44 @@ service cloud.firestore {
       );
       allow delete: if isSuperAdmin();
     }
-    match /noticeReads/{readId} { allow read: if true; allow write: if isSignedIn(); }
-    match /auditLogs/{logId} { allow read: if isAdmin(); allow write: if isSignedIn(); }
-    match /userSessions/{sessionId} { allow read: if isAdmin(); allow write: if isSignedIn(); }
+    match /noticeReads/{readId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow create: if isSignedIn() && (
+        isAdmin() ||
+        request.resource.data.resellerId == request.auth.uid
+      );
+      allow update, delete: if isSignedIn() && (
+        isAdmin() ||
+        ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+    }
+    match /auditLogs/{logId} {
+      allow read, list: if isAdmin();
+      allow create: if isSignedIn() &&
+        (!('actorId' in request.resource.data) || request.resource.data.actorId == request.auth.uid) &&
+        (!('performedBy' in request.resource.data) || request.resource.data.performedBy == request.auth.uid) &&
+        (!('actorUid' in request.resource.data) || request.resource.data.actorUid == request.auth.uid) &&
+        (('actorId' in request.resource.data) || ('performedBy' in request.resource.data) || ('actorUid' in request.resource.data));
+      allow update, delete: if false;
+    }
+    match /userSessions/{sessionId} {
+      allow read, list: if isSignedIn() && (
+        isSuperAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid)
+      );
+      allow create: if isSignedIn() && (
+        isSuperAdmin() ||
+        ('userId' in request.resource.data && request.resource.data.userId == request.auth.uid)
+      );
+      allow update, delete: if isSignedIn() && (
+        isSuperAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid)
+      );
+    }
     match /appVersion/{versionId} { allow read: if true; allow write: if isAdmin(); }
-    match /policyPages/{pageId} { allow read: if true; allow write: if isAdmin(); }
     match /faqs/{faqId} { allow read: if true; allow write: if isAdmin(); }
     match /payoutChangeRequests/{requestId} {
       allow read, list: if isSignedIn() && (
@@ -449,7 +566,9 @@ service cloud.firestore {
         ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
         ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
       );
-      allow create: if isSignedIn() && (request.resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.status == 'pending';
       allow update, delete: if isAdmin();
     }
     match /deactivationRequests/{requestId} {
@@ -457,37 +576,107 @@ service cloud.firestore {
         isAdmin() ||
         ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
       );
-      allow create: if isSignedIn() && (request.resource.data.resellerId == request.auth.uid);
-      allow update, delete: if isAdmin() || (isSignedIn() && 'resellerId' in resource.data && resource.data.resellerId == request.auth.uid && request.resource.data.status == 'cancelled');
+      allow create: if isSignedIn() &&
+        request.resource.data.resellerId == request.auth.uid &&
+        request.resource.data.status == 'pending';
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        'resellerId' in resource.data &&
+        resource.data.resellerId == request.auth.uid &&
+        resource.data.status == 'pending' &&
+        request.resource.data.status == 'cancelled'
+      );
+      allow delete: if isAdmin() || (
+        isSignedIn() &&
+        'resellerId' in resource.data &&
+        resource.data.resellerId == request.auth.uid &&
+        resource.data.status == 'cancelled'
+      );
     }
     match /deletionRequests/{requestId} {
       allow read, list: if isSignedIn() && (
         isAdmin() ||
         ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
       );
-      allow create: if isSignedIn() && (request.resource.data.resellerId == request.auth.uid);
-      allow update, delete: if isAdmin() || (isSignedIn() && 'resellerId' in resource.data && resource.data.resellerId == request.auth.uid && request.resource.data.status == 'cancelled');
+      allow create: if isSignedIn() &&
+        request.resource.data.resellerId == request.auth.uid &&
+        request.resource.data.status == 'pending';
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        'resellerId' in resource.data &&
+        resource.data.resellerId == request.auth.uid &&
+        resource.data.status == 'pending' &&
+        request.resource.data.status == 'cancelled'
+      );
+      allow delete: if isAdmin() || (
+        isSignedIn() &&
+        'resellerId' in resource.data &&
+        resource.data.resellerId == request.auth.uid &&
+        resource.data.status == 'cancelled'
+      );
     }
-    match /feedback/{feedbackId} { allow read: if isAdmin(); allow write: if isSignedIn(); }
+    match /feedback/{feedbackId} {
+      allow read, list: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid)
+      );
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if isSignedIn() && (
+        isAdmin() ||
+        ('userId' in resource.data && resource.data.userId == request.auth.uid)
+      );
+    }
     match /changelogs/{changelogId} { allow read: if true; allow write: if isAdmin(); }
 
     match /liveChats/{chatId} {
-      allow read, list: if isSignedIn() && (
+      allow get: if isSignedIn() && (
         isAdmin() ||
-        ('userId' in resource.data && resource.data.userId == request.auth.uid) ||
+        chatId == 'chat_' + request.auth.uid ||
+        (resource != null && 'resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
         ('resellerId' in resource.data && resource.data.resellerId == request.auth.uid)
       );
-      allow write: if isApproved() || isAdmin();
+      allow create: if isSessionValid() && (
+        isAdmin() ||
+        (isApproved() && request.resource.data.resellerId == request.auth.uid)
+      );
+      allow update: if isSessionValid() && (
+        isAdmin() ||
+        (isApproved() &&
+         'resellerId' in resource.data &&
+         resource.data.resellerId == request.auth.uid &&
+         (!('resellerId' in request.resource.data) || request.resource.data.resellerId == request.auth.uid))
+      );
+      allow delete: if isSuperAdmin() && isSessionValid();
 
       match /messages/{messageId} {
         allow read, list: if isSignedIn() && (
           isAdmin() ||
-          ('userId' in get(/databases/$(database)/documents/liveChats/$(chatId)).data &&
-           get(/databases/$(database)/documents/liveChats/$(chatId)).data.userId == request.auth.uid) ||
-          ('resellerId' in get(/databases/$(database)/documents/liveChats/$(chatId)).data &&
+          (exists(/databases/$(database)/documents/liveChats/$(chatId)) &&
+           'resellerId' in get(/databases/$(database)/documents/liveChats/$(chatId)).data &&
            get(/databases/$(database)/documents/liveChats/$(chatId)).data.resellerId == request.auth.uid)
         );
-        allow write: if isApproved() || isAdmin();
+        allow create: if isSessionValid() && (
+          isAdmin() ||
+          (isApproved() &&
+           request.resource.data.senderId == request.auth.uid &&
+           exists(/databases/$(database)/documents/liveChats/$(chatId)) &&
+           'resellerId' in get(/databases/$(database)/documents/liveChats/$(chatId)).data &&
+           get(/databases/$(database)/documents/liveChats/$(chatId)).data.resellerId == request.auth.uid)
+        );
+        allow update: if isSessionValid() && (
+          isAdmin() ||
+          (isApproved() &&
+           exists(/databases/$(database)/documents/liveChats/$(chatId)) &&
+           'resellerId' in get(/databases/$(database)/documents/liveChats/$(chatId)).data &&
+           get(/databases/$(database)/documents/liveChats/$(chatId)).data.resellerId == request.auth.uid)
+        );
+        allow delete: if isSessionValid() && (
+          isAdmin() ||
+          ('senderId' in resource.data && resource.data.senderId == request.auth.uid)
+        );
       }
     }
 
@@ -508,6 +697,11 @@ service cloud.firestore {
 
     // OTP Rate Limits collection - strictly server-side (Admin SDK only)
     match /otpRateLimits/{docId} {
+      allow read, write: if false;
+    }
+
+    // API Rate Limits collection - strictly server-side (Admin SDK only)
+    match /apiRateLimits/{docId} {
       allow read, write: if false;
     }
 

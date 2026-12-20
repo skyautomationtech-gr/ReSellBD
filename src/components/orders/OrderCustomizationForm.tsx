@@ -295,10 +295,11 @@ export const OrderCustomizationForm: React.FC<OrderCustomizationFormProps> = ({
       // 3. Create admin notice
       try {
         await addDoc(collection(db, 'notices'), {
-          type: 'order_notice',
+          type: 'reseller_activity',
           title: `New Customized Order [${generatedOrderNumber}]`,
           message: `${user.fullName} placed customized order for ${selectedProduct.name} (Qty: ${quantity}, Total: ৳${grandTotalAmount.toLocaleString('en-BD')}).`,
-          targetAudience: 'all',
+          targetAudience: 'admin',
+          targetResellerId: null,
           publishedBy: user.uid,
           publishedByName: user.fullName,
           createdAt: serverTimestamp(),

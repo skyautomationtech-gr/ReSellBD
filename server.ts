@@ -22,6 +22,7 @@ import { handleResellerStatusEmailRequest } from './api/_resellerEmail';
 import {
   handleResolveLogin,
   handleFinalizeRegistration,
+  handleCheckMobile,
 } from './api/_lib/authHandlers';
 import { getAdminDb } from './api/_lib/adminApp';
 import {
@@ -79,9 +80,10 @@ async function startServer() {
   app.post('/api/otp/super-admin/verify', handleSuperAdminVerify);
   app.post('/api/otp/super-admin/clear', handleSuperAdminClear);
 
-  // Auth login resolution & registration finalization routes (shared with Vercel api/index.ts)
+  // Auth login resolution, registration finalization & mobile check routes (shared with Vercel api/index.ts)
   app.post('/api/auth/resolve-login', handleResolveLogin);
   app.post('/api/auth/finalize-registration', handleFinalizeRegistration);
+  app.post('/api/auth/check-mobile', handleCheckMobile);
 
   app.post(['/api/admin-create', '/api/admin/create'], async (req, res) => {
     try {

@@ -45,7 +45,7 @@ import {
   X,
 } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
-import { db } from '../../lib/firebase';
+import { auth, db } from '../../lib/firebase';
 import {
   ChangeRequestFieldKey,
   SavedAddress,
@@ -719,10 +719,27 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
     setCheckingPhone(true);
     setPhoneError('');
     try {
-      const q = query(collection(db, 'users'), where('mobile', '==', normalized));
-      const snap = await getDocs(q);
-      const duplicate = snap.docs.find((d) => d.id !== profile.uid);
-      if (duplicate) {
+      const currentUser = auth.currentUser;
+      if (!currentUser) {
+        setPhoneError('Please sign in again to verify this number.');
+        return;
+      }
+      const token = await currentUser.getIdToken();
+      const res = await fetch('/api/auth/check-mobile', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ mobile: normalized }),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setPhoneError(data?.message || 'Unable to verify number availability. Please try again.');
+        return;
+      }
+      if (!data.available) {
         setPhoneError('This phone number is already linked to another ReSellBD account.');
         return;
       }

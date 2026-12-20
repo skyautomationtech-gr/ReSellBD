@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, getDocs, doc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc, serverTimestamp, query, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { UserProfile, Notice, NoticeType, UserNotificationPrefs } from '../../types';
+import { getResellerNoticeQueries } from '../../lib/notificationHelper';
 import {
   getResolvedNotificationPrefs,
   NOTIFICATION_PREFS_EVENT,
@@ -67,9 +68,11 @@ export const ResellerNoticeList: React.FC<ResellerNoticeListProps> = ({ user }) 
   const fetchNoticesAndReads = async () => {
     setLoading(true);
     try {
-      const [noticesSnap, readsSnap] = await Promise.all([
-        getDocs(collection(db, 'notices')),
-        getDocs(collection(db, 'noticeReads')),
+      const { publicQuery, targetedQuery } = getResellerNoticeQueries(user.uid);
+      const [publicSnap, targetedSnap, readsSnap] = await Promise.all([
+        getDocs(publicQuery),
+        getDocs(targetedQuery),
+        getDocs(query(collection(db, 'noticeReads'), where('resellerId', '==', user.uid))),
       ]);
 
       const reads = new Set<string>();
@@ -81,9 +84,16 @@ export const ResellerNoticeList: React.FC<ResellerNoticeListProps> = ({ user }) 
       });
       setReadNoticeIds(reads);
 
+      const mergedMap = new Map<string, Notice>();
+      publicSnap.forEach((d) => {
+        mergedMap.set(d.id, Object.assign({ id: d.id }, d.data()) as unknown as Notice);
+      });
+      targetedSnap.forEach((d) => {
+        mergedMap.set(d.id, Object.assign({ id: d.id }, d.data()) as unknown as Notice);
+      });
+
       const nList: Notice[] = [];
-      noticesSnap.forEach((d) => {
-        const n = Object.assign({ id: d.id }, d.data()) as unknown as Notice;
+      mergedMap.forEach((n) => {
         const isTargetReseller = n.targetResellerId === user.uid;
         const isAudienceAll = n.targetAudience === 'all' || !n.targetAudience;
         const isAudienceReseller = n.targetAudience === 'reseller' && (!n.targetResellerId || isTargetReseller);

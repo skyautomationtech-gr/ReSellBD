@@ -495,3 +495,73 @@ export async function handleFinalizeRegistration(req: Request, res: Response): P
     });
   }
 }
+
+const CHECK_MOBILE_RATE_LIMIT_MAX = 10;
+const CHECK_MOBILE_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+
+/**
+ * POST /api/auth/check-mobile (requires Bearer Firebase ID token, rate-limited 10/15min per user)
+ * Body: { mobile: string }
+ * Returns only: { ok: true, available: boolean }
+ */
+export async function handleCheckMobile(req: Request, res: Response): Promise<void> {
+  let caller: { uid: string; email: string; decoded: Record<string, any> };
+  try {
+    caller = await requireUser(req);
+  } catch (authErr: any) {
+    sendAuthError(res, authErr, 'Please sign in again.');
+    return;
+  }
+
+  try {
+    const limit = await rateLimit(
+      `check_mobile:${sha256Short(caller.uid)}`,
+      CHECK_MOBILE_RATE_LIMIT_MAX,
+      CHECK_MOBILE_RATE_LIMIT_WINDOW_MS,
+      'apiRateLimits'
+    );
+    if (!limit.allowed) {
+      res.status(429).json({
+        ok: false,
+        code: 'rate_limited',
+        message: 'Too many attempts. Try again later.',
+        retryAfterSeconds: limit.retryAfterSeconds,
+      });
+      return;
+    }
+
+    const rawMobile = typeof req.body?.mobile === 'string' ? req.body.mobile.trim() : '';
+    const normalized = normalizeBdMobileForValidation(rawMobile);
+    if (!BD_MOBILE_REGEX.test(normalized)) {
+      res.status(400).json({
+        ok: false,
+        code: 'invalid_argument',
+        message: 'Enter a valid 11-digit BD mobile number (01[3-9]XXXXXXXX).',
+      });
+      return;
+    }
+
+    const db = getAdminDb();
+    const usersCol = db.collection('users');
+    const candidates = buildMobileCandidates(normalized);
+
+    let takenByOther = false;
+    for (const candidate of candidates) {
+      const snap = await usersCol.where('mobile', '==', candidate).limit(2).get();
+      if (snap.docs.some((docSnap) => docSnap.id !== caller.uid)) {
+        takenByOther = true;
+        break;
+      }
+    }
+
+    res.status(200).json({ ok: true, available: !takenByOther });
+  } catch (err: any) {
+    console.error('[checkMobile] Error:', err?.message || err);
+    res.status(500).json({
+      ok: false,
+      code: 'server',
+      message: 'Unable to verify number availability. Please try again.',
+    });
+  }
+}
+

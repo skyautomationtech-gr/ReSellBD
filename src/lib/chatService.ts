@@ -219,9 +219,7 @@ export async function sendTextMessage(
     messageData.productPrice = options.product.resellerPrice;
   }
 
-  const newDoc = await addDoc(messagesColRef, messageData);
-
-  // Update conversation metadata & unread counters safely with setDoc(merge: true)
+  // Ensure conversation doc exists & update metadata/unread counters BEFORE writing message
   const conversationUpdate: Record<string, any> = {
     resellerId,
     lastMessage:
@@ -251,6 +249,8 @@ export async function sendTextMessage(
   }
 
   await setDoc(chatRef, conversationUpdate, { merge: true });
+
+  const newDoc = await addDoc(messagesColRef, messageData);
 
   return newDoc.id;
 }
@@ -308,9 +308,7 @@ export async function sendMediaMessage(
     messageData.mediaName = metadata.fileName;
   }
 
-  const newDoc = await addDoc(messagesColRef, messageData);
-
-  // Update conversation
+  // Ensure conversation doc exists & update metadata/unread counters BEFORE writing message
   const conversationUpdate: Record<string, any> = {
     resellerId,
     lastMessage: type === 'voice' ? 'Voice message' : metadata?.caption?.trim() || 'Photo attachment',
@@ -336,6 +334,8 @@ export async function sendMediaMessage(
   }
 
   await setDoc(chatRef, conversationUpdate, { merge: true });
+
+  const newDoc = await addDoc(messagesColRef, messageData);
 
   return newDoc.id;
 }

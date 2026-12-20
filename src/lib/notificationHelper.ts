@@ -1,4 +1,4 @@
-import { collection, addDoc, serverTimestamp, query, onSnapshot, orderBy, limit } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp, query, where, onSnapshot, orderBy, limit } from 'firebase/firestore';
 import { auth, db } from './firebase';
 import { NotificationSoundId, UserProfile } from '../types';
 import {
@@ -28,6 +28,10 @@ export interface AppNotificationInput {
     | 'promotional'
     | 'change_request'
     | 'security_alert'
+    | 'reseller_activity'
+    | 'reseller_feedback'
+    | 'reseller_review'
+    | 'reseller_support'
     | 'general'
     | 'notice'
     | 'support';
@@ -36,6 +40,46 @@ export interface AppNotificationInput {
   targetResellerName?: string | null;
   metadata?: Record<string, any>;
   priority?: 'low' | 'normal' | 'high' | 'mandatory';
+}
+
+export const PUBLIC_NOTICE_TYPES = [
+  'new_product',
+  'product_availability',
+  'offer',
+  'promotional',
+  'holiday_notice',
+  'maintenance',
+  'payment_notice',
+  'wallet',
+  'new_order',
+  'order_status',
+  'commission',
+  'payout',
+  'withdrawal',
+  'important_notice',
+  'announcement',
+  'app_update',
+  'system',
+  'general',
+  'notice',
+  'support',
+] as const;
+
+/**
+ * Builds the two Firestore queries allowed for resellers under firestore.rules:
+ * (a) public announcements (targetAudience == 'all', targetResellerId == null, public type allowlist)
+ * (b) notices specifically targeted to this reseller (targetResellerId == uid)
+ */
+export function getResellerNoticeQueries(uid: string) {
+  const noticesRef = collection(db, 'notices');
+  const publicQuery = query(
+    noticesRef,
+    where('targetAudience', '==', 'all'),
+    where('targetResellerId', '==', null),
+    where('type', 'in', [...PUBLIC_NOTICE_TYPES])
+  );
+  const targetedQuery = query(noticesRef, where('targetResellerId', '==', uid));
+  return { publicQuery, targetedQuery };
 }
 
 /**
@@ -109,13 +153,13 @@ export function subscribeToRealtimeNotifications(
 ) {
   const sessionStartTime = Date.now() - 5000; // only alert on notifications from last 5s or fresh
   const seenIds = new Set<string>();
+  const isSuperAdmin = user.role === 'super_admin';
+  const isAdmin = user.role === 'admin' || isSuperAdmin;
 
-  const noticesQuery = query(collection(db, 'notices'), orderBy('createdAt', 'desc'), limit(15));
-
-  const unsubscribe = onSnapshot(noticesQuery, (snapshot) => {
+  const handleSnapshot = (snapshot: any) => {
     const livePrefs = readCachedNotificationPrefs(user.uid) || getResolvedNotificationPrefs(user);
 
-    snapshot.docChanges().forEach((change) => {
+    snapshot.docChanges().forEach((change: any) => {
       if (change.type === 'added') {
         const data = change.doc.data();
         const id = change.doc.id;
@@ -124,8 +168,6 @@ export function subscribeToRealtimeNotifications(
         seenIds.add(id);
 
         // Check audience permission
-        const isSuperAdmin = user.role === 'super_admin';
-        const isAdmin = user.role === 'admin' || isSuperAdmin;
         if (data.metadata?.targetRole === 'super_admin' && !isSuperAdmin) return;
         const isTargetReseller = data.targetResellerId === user.uid;
         const isAudienceAll = data.targetAudience === 'all' || !data.targetAudience;
@@ -184,9 +226,25 @@ export function subscribeToRealtimeNotifications(
         }
       }
     });
-  }, (err) => {
-    console.warn('Realtime notices listener error:', err);
+  };
+
+  if (isAdmin) {
+    const noticesQuery = query(collection(db, 'notices'), orderBy('createdAt', 'desc'), limit(15));
+    return onSnapshot(noticesQuery, handleSnapshot, (err) => {
+      console.warn('Realtime notices listener error:', err);
+    });
+  }
+
+  const { publicQuery, targetedQuery } = getResellerNoticeQueries(user.uid);
+  const unsubPublic = onSnapshot(publicQuery, handleSnapshot, (err) => {
+    console.warn('Realtime public notices listener error:', err);
+  });
+  const unsubTargeted = onSnapshot(targetedQuery, handleSnapshot, (err) => {
+    console.warn('Realtime targeted notices listener error:', err);
   });
 
-  return unsubscribe;
+  return () => {
+    unsubPublic();
+    unsubTargeted();
+  };
 }

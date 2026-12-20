@@ -516,6 +516,10 @@ export type NoticeType =
   | 'change_request'
   | 'change_request_decision'
   | 'security_alert'
+  | 'reseller_activity'
+  | 'reseller_feedback'
+  | 'reseller_review'
+  | 'reseller_support'
   | 'system'
   | 'general';
 export type NoticeAudience = 'all' | 'specific' | 'admin' | 'reseller';

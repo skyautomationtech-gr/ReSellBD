@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { collection, getDocs, doc, setDoc, serverTimestamp, onSnapshot } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc, serverTimestamp, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../lib/firebase';
 import { UserProfile, Notice, UserNotificationPrefs } from '../../types';
+import { getResellerNoticeQueries } from '../../lib/notificationHelper';
 import {
   getResolvedNotificationPrefs,
   NOTIFICATION_PREFS_EVENT,
@@ -52,14 +53,12 @@ export const NotificationBellDropdown: React.FC<NotificationBellDropdownProps> =
       setPermissionPromptVisible(true);
     }
 
-    // Subscribe to realtime notices
-    const unsubscribeNotices = onSnapshot(collection(db, 'notices'), (snapshot) => {
-      const nList: Notice[] = [];
-      const isSuperAdmin = user.role === 'super_admin';
-      const isAdmin = user.role === 'admin' || isSuperAdmin;
+    const isSuperAdmin = user.role === 'super_admin';
+    const isAdmin = user.role === 'admin' || isSuperAdmin;
 
-      snapshot.forEach((d) => {
-        const n = Object.assign({ id: d.id }, d.data()) as unknown as Notice;
+    const filterAndSortNotices = (sourceMap: Map<string, Notice>) => {
+      const nList: Notice[] = [];
+      sourceMap.forEach((n) => {
         if (n.metadata?.targetRole === 'super_admin' && !isSuperAdmin) return;
         const isTargetReseller = n.targetResellerId === user.uid;
         const isAudienceAll = n.targetAudience === 'all' || !n.targetAudience;
@@ -78,9 +77,57 @@ export const NotificationBellDropdown: React.FC<NotificationBellDropdownProps> =
       });
 
       setNotices(nList);
-    }, (err) => {
-      console.warn('Realtime notices listener error:', err);
-    });
+    };
+
+    let unsubscribeNotices: () => void;
+
+    if (isAdmin) {
+      // Admin keeps full collection subscription
+      unsubscribeNotices = onSnapshot(collection(db, 'notices'), (snapshot) => {
+        const allMap = new Map<string, Notice>();
+        snapshot.forEach((d) => {
+          allMap.set(d.id, Object.assign({ id: d.id }, d.data()) as unknown as Notice);
+        });
+        filterAndSortNotices(allMap);
+      }, (err) => {
+        console.warn('Realtime notices listener error:', err);
+      });
+    } else {
+      const publicMap = new Map<string, Notice>();
+      const targetedMap = new Map<string, Notice>();
+      const emitMerged = () => {
+        const merged = new Map<string, Notice>();
+        publicMap.forEach((v, k) => merged.set(k, v));
+        targetedMap.forEach((v, k) => merged.set(k, v));
+        filterAndSortNotices(merged);
+      };
+
+      const { publicQuery, targetedQuery } = getResellerNoticeQueries(user.uid);
+      const unsubPublic = onSnapshot(publicQuery, (snapshot) => {
+        publicMap.clear();
+        snapshot.forEach((d) => {
+          publicMap.set(d.id, Object.assign({ id: d.id }, d.data()) as unknown as Notice);
+        });
+        emitMerged();
+      }, (err) => {
+        console.warn('Realtime public notices listener error:', err);
+      });
+
+      const unsubTargeted = onSnapshot(targetedQuery, (snapshot) => {
+        targetedMap.clear();
+        snapshot.forEach((d) => {
+          targetedMap.set(d.id, Object.assign({ id: d.id }, d.data()) as unknown as Notice);
+        });
+        emitMerged();
+      }, (err) => {
+        console.warn('Realtime targeted notices listener error:', err);
+      });
+
+      unsubscribeNotices = () => {
+        unsubPublic();
+        unsubTargeted();
+      };
+    }
 
     // Fetch read list
     fetchReads();
@@ -96,11 +143,13 @@ export const NotificationBellDropdown: React.FC<NotificationBellDropdownProps> =
       unsubscribeNotices();
       document.removeEventListener('mousedown', handleClickOutside);
     };
-  }, [user.uid]);
+  }, [user.uid, user.role]);
 
   const fetchReads = async () => {
     try {
-      const readsSnap = await getDocs(collection(db, 'noticeReads'));
+      const readsSnap = await getDocs(
+        query(collection(db, 'noticeReads'), where('resellerId', '==', user.uid))
+      );
       const reads = new Set<string>();
       readsSnap.forEach((d) => {
         const data = d.data();
