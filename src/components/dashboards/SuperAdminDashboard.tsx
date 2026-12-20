@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
+import { collection, getDocs } from 'firebase/firestore';
+import { auth, db } from '../../lib/firebase';
 import { UserProfile } from '../../types';
 import { Sidebar } from '../common/Sidebar';
 import { Navbar } from '../common/Navbar';
@@ -75,126 +75,170 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ user, 
     return () => {
       window.removeEventListener('sky_navigate_tab', handlePushNav);
     };
-  }, []);
+  }, [user.uid]);
+
+  const logFirestoreMetricError = (error: unknown, path: string) => {
+    const errInfo = {
+      error: error instanceof Error ? error.message : String(error),
+      operationType: 'list',
+      path,
+      authInfo: {
+        userId: auth.currentUser?.uid,
+        email: auth.currentUser?.email,
+        emailVerified: auth.currentUser?.emailVerified,
+        isAnonymous: auth.currentUser?.isAnonymous,
+        tenantId: auth.currentUser?.tenantId,
+        providerInfo:
+          auth.currentUser?.providerData?.map((provider) => ({
+            providerId: provider.providerId,
+            email: provider.email,
+          })) || [],
+      },
+    };
+    console.error('Firestore Error: ', JSON.stringify(errInfo));
+  };
 
   const fetchDashboardMetrics = async () => {
+    if (!auth.currentUser) {
+      setLoadingMetrics(false);
+      return;
+    }
+
     setLoadingMetrics(true);
     try {
       // 1. Fetch Users & calculate counts
-      const usersSnap = await getDocs(collection(db, 'users'));
-      let resellers = 0;
-      let activeResellers = 0;
-      let pendingApprovals = 0;
-      let suspended = 0;
-      let admins = 0;
+      try {
+        const usersSnap = await getDocs(collection(db, 'users'));
+        let resellers = 0;
+        let activeResellers = 0;
+        let pendingApprovals = 0;
+        let suspended = 0;
+        let admins = 0;
 
-      usersSnap.forEach((docSnap) => {
-        const u = docSnap.data();
-        if (u.role === 'reseller') {
-          resellers++;
-          if (u.status === 'approved') {
-            activeResellers++;
-          } else if (u.status === 'pending') {
-            pendingApprovals++;
-          }
-        }
-        if (u.status === 'suspended') {
-          suspended++;
-        }
-        if (u.role === 'admin' || u.role === 'super_admin') {
-          admins++;
-        }
-      });
-
-      setTotalResellersCount(resellers);
-      setActiveResellersCount(activeResellers);
-      setPendingApprovalsCount(pendingApprovals);
-      setSuspendedCount(suspended);
-      setTotalAdminsCount(admins);
-
-      // 2. Fetch Products & calculate counts
-      const productsSnap = await getDocs(collection(db, 'products'));
-      let prodCount = 0;
-      let lowStock = 0;
-      let pendingProdCount = 0;
-      productsSnap.forEach((docSnap) => {
-        const p = docSnap.data();
-        if (p.status !== 'deleted') {
-          if (p.approvalStatus === 'pending') {
-            pendingProdCount++;
-          } else {
-            prodCount++;
-            const threshold = p.lowStockThreshold || 5;
-            if (p.stock <= threshold) {
-              lowStock++;
+        usersSnap.forEach((docSnap) => {
+          const u = docSnap.data();
+          if (u.role === 'reseller') {
+            resellers++;
+            if (u.status === 'approved') {
+              activeResellers++;
+            } else if (u.status === 'pending') {
+              pendingApprovals++;
             }
           }
-        }
-      });
-      setTotalProductsCount(prodCount);
-      setLowStockCount(lowStock);
-      setPendingProductsCount(pendingProdCount);
+          if (u.status === 'suspended') {
+            suspended++;
+          }
+          if (u.role === 'admin' || u.role === 'super_admin') {
+            admins++;
+          }
+        });
+
+        setTotalResellersCount(resellers);
+        setActiveResellersCount(activeResellers);
+        setPendingApprovalsCount(pendingApprovals);
+        setSuspendedCount(suspended);
+        setTotalAdminsCount(admins);
+      } catch (usersErr) {
+        logFirestoreMetricError(usersErr, 'users');
+      }
+
+      // 2. Fetch Products & calculate counts
+      try {
+        const productsSnap = await getDocs(collection(db, 'products'));
+        let prodCount = 0;
+        let lowStock = 0;
+        let pendingProdCount = 0;
+        productsSnap.forEach((docSnap) => {
+          const p = docSnap.data();
+          if (p.status !== 'deleted') {
+            if (p.approvalStatus === 'pending') {
+              pendingProdCount++;
+            } else {
+              prodCount++;
+              const threshold = p.lowStockThreshold || 5;
+              if (p.stock <= threshold) {
+                lowStock++;
+              }
+            }
+          }
+        });
+        setTotalProductsCount(prodCount);
+        setLowStockCount(lowStock);
+        setPendingProductsCount(pendingProdCount);
+      } catch (productsErr) {
+        logFirestoreMetricError(productsErr, 'products');
+      }
 
       // 3. Fetch Orders & calculate counts
-      const ordersSnap = await getDocs(collection(db, 'orders'));
-      setTotalOrdersCount(ordersSnap.size);
-
-      let revenueSum = 0;
-      let commissionSum = 0;
-      let todayCount = 0;
-      let monthCount = 0;
-
-      const today = new Date();
-      const currentMonth = today.getMonth();
-      const currentYear = today.getFullYear();
-
-      ordersSnap.forEach((docSnap) => {
-        const o = docSnap.data();
-        
-        // Determine date
-        let orderDate: Date | null = null;
-        if (o.createdAt) {
-          if (o.createdAt.toDate) {
-            orderDate = o.createdAt.toDate();
-          } else if (o.createdAt.seconds) {
-            orderDate = new Date(o.createdAt.seconds * 1000);
+      try {
+        let ordersSnap;
+        try {
+          ordersSnap = await getDocs(collection(db, 'orders'));
+        } catch (firstErr: any) {
+          if (firstErr?.code === 'permission-denied' && auth.currentUser) {
+            await auth.currentUser.getIdToken(true).catch(() => {});
+            ordersSnap = await getDocs(collection(db, 'orders'));
           } else {
-            orderDate = new Date(o.createdAt);
+            throw firstErr;
           }
         }
 
-        if (orderDate) {
-          // Check Today
-          if (
-            orderDate.getDate() === today.getDate() &&
-            orderDate.getMonth() === currentMonth &&
-            orderDate.getFullYear() === currentYear
-          ) {
-            todayCount++;
+        setTotalOrdersCount(ordersSnap.size);
+
+        let revenueSum = 0;
+        let commissionSum = 0;
+        let todayCount = 0;
+        let monthCount = 0;
+
+        const today = new Date();
+        const currentMonth = today.getMonth();
+        const currentYear = today.getFullYear();
+
+        ordersSnap.forEach((docSnap) => {
+          const o = docSnap.data();
+
+          // Determine date
+          let orderDate: Date | null = null;
+          if (o.createdAt) {
+            if (o.createdAt.toDate) {
+              orderDate = o.createdAt.toDate();
+            } else if (o.createdAt.seconds) {
+              orderDate = new Date(o.createdAt.seconds * 1000);
+            } else {
+              orderDate = new Date(o.createdAt);
+            }
           }
 
-          // Check Month
-          if (
-            orderDate.getMonth() === currentMonth &&
-            orderDate.getFullYear() === currentYear
-          ) {
-            monthCount++;
+          if (orderDate) {
+            if (
+              orderDate.getDate() === today.getDate() &&
+              orderDate.getMonth() === currentMonth &&
+              orderDate.getFullYear() === currentYear
+            ) {
+              todayCount++;
+            }
+
+            if (
+              orderDate.getMonth() === currentMonth &&
+              orderDate.getFullYear() === currentYear
+            ) {
+              monthCount++;
+            }
           }
-        }
 
-        // Revenue & Commission (credited/earned on delivered)
-        if (o.status === 'delivered') {
-          revenueSum += o.totalAmount || 0;
-          commissionSum += o.sellAmount || 0;
-        }
-      });
+          if (o.status === 'delivered') {
+            revenueSum += o.totalAmount || 0;
+            commissionSum += o.sellAmount || 0;
+          }
+        });
 
-      setTodaysOrdersCount(todayCount);
-      setMonthlyOrdersCount(monthCount);
-      setTotalRevenue(revenueSum);
-      setTotalCommission(commissionSum);
-    } catch (err) {
-      console.error('Error fetching dashboard metrics:', err);
+        setTodaysOrdersCount(todayCount);
+        setMonthlyOrdersCount(monthCount);
+        setTotalRevenue(revenueSum);
+        setTotalCommission(commissionSum);
+      } catch (ordersErr) {
+        logFirestoreMetricError(ordersErr, 'orders');
+      }
     } finally {
       setLoadingMetrics(false);
     }

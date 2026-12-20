@@ -2,9 +2,6 @@ import express from 'express';
 import path from 'path';
 import { GoogleGenAI } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
-import { getApps, getApp, initializeApp } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import {
   verifyFirebaseCallerIdToken,
   createFirebaseAuthUserRest,
@@ -14,23 +11,14 @@ import {
   ALLOWED_ADMIN_PERMISSIONS,
   SOLE_SUPER_ADMIN_EMAIL_CONST,
 } from './api/_otp';
+import {
+  handleSendEmailOtp,
+  handleVerifyEmailOtp,
+  handleSuperAdminStart,
+  handleSuperAdminVerify,
+  handleSuperAdminClear,
+} from './api/_lib/emailOtpHandlers';
 import { handleResellerStatusEmailRequest } from './api/_resellerEmail';
-
-const admin = {
-  get apps() { return getApps(); },
-  initializeApp: (...args: any[]) => (initializeApp as any)(...args),
-  app: () => getApp(),
-  auth: () => getAuth(),
-  firestore: Object.assign(() => getFirestore(), { FieldValue }),
-};
-
-if (!admin.apps.length) {
-  try {
-    admin.initializeApp();
-  } catch (initErr: any) {
-    console.warn('[Server] Firebase Admin initialization note:', initErr?.message || initErr);
-  }
-}
 
 async function startServer() {
   const app = express();
@@ -69,6 +57,13 @@ async function startServer() {
       timestamp: new Date().toISOString(),
     });
   });
+
+  // OTP email routes (shared with Vercel api/index.ts)
+  app.post('/api/otp/send-email-otp', handleSendEmailOtp);
+  app.post('/api/otp/verify-email-otp', handleVerifyEmailOtp);
+  app.post('/api/otp/super-admin/start', handleSuperAdminStart);
+  app.post('/api/otp/super-admin/verify', handleSuperAdminVerify);
+  app.post('/api/otp/super-admin/clear', handleSuperAdminClear);
 
   app.post(['/api/admin-create', '/api/admin/create'], async (req, res) => {
     try {

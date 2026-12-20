@@ -9,6 +9,13 @@ import {
   ALLOWED_ADMIN_PERMISSIONS,
   SOLE_SUPER_ADMIN_EMAIL_CONST,
 } from './_otp.js';
+import {
+  handleSendEmailOtp,
+  handleVerifyEmailOtp,
+  handleSuperAdminStart,
+  handleSuperAdminVerify,
+  handleSuperAdminClear,
+} from './_lib/emailOtpHandlers.js';
 import { handleResellerStatusEmailRequest } from './_resellerEmail.js';
 
 const app = express();
@@ -80,7 +87,16 @@ app.get('/api/health', (req, res) => {
 });
 
 // ==========================================
-// 0. ADMIN ACCOUNT CREATION & WELCOME EMAIL
+// 0. OTP EMAIL & SUPER ADMIN 2-STEP ROUTES
+// ==========================================
+app.post('/api/otp/send-email-otp', handleSendEmailOtp);
+app.post('/api/otp/verify-email-otp', handleVerifyEmailOtp);
+app.post('/api/otp/super-admin/start', handleSuperAdminStart);
+app.post('/api/otp/super-admin/verify', handleSuperAdminVerify);
+app.post('/api/otp/super-admin/clear', handleSuperAdminClear);
+
+// ==========================================
+// 0B. ADMIN ACCOUNT CREATION & WELCOME EMAIL
 // ==========================================
 app.post(['/api/admin-create', '/api/admin/create'], async (req, res) => {
   try {
