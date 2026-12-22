@@ -34,8 +34,11 @@ const LOCKED_FIELD_DISPLAY_LABELS: Record<string, string> = {
   nidNumber: 'NID Number (এনআইডি নম্বর)',
   nidFrontUrl: 'NID Front Image (এনআইডি সামনের ছবি)',
   nidBackUrl: 'NID Back Image (এনআইডি পেছনের ছবি)',
+  nidFrontImageId: 'NID Front Image (এনআইডি সামনের ছবি)',
+  nidBackImageId: 'NID Back Image (এনআইডি পেছনের ছবি)',
   nidUrl: 'NID Document Image (এনআইডি ছবি)',
   birthCertificateUrl: 'Birth Certificate Image (জন্ম নিবন্ধন ছবি)',
+  birthCertificateImageId: 'Birth Certificate Image (জন্ম নিবন্ধন ছবি)',
   birthCertificateNumber: 'Birth Certificate Number (জন্ম নিবন্ধন নম্বর)',
   payoutMethod: 'Default Payout Method (পেমেন্ট মাধ্যম)',
   payoutMethods: 'Payout Accounts List (পেমেন্ট অ্যাকাউন্ট তালিকা)',
@@ -60,8 +63,11 @@ const FIELD_GROUP_BY_KEY: Record<string, string> = {
   nidNumber: 'Identity Verification',
   nidFrontUrl: 'Identity Verification',
   nidBackUrl: 'Identity Verification',
+  nidFrontImageId: 'Identity Verification',
+  nidBackImageId: 'Identity Verification',
   nidUrl: 'Identity Verification',
   birthCertificateUrl: 'Identity Verification',
+  birthCertificateImageId: 'Identity Verification',
   birthCertificateNumber: 'Identity Verification',
   payoutMethod: 'Payout Details',
   payoutMethods: 'Payout Details',
@@ -78,6 +84,7 @@ const FIELD_GROUP_BY_KEY: Record<string, string> = {
 
 const MOBILE_PAYOUT_KEYS = new Set(['bkashNumber', 'nagadNumber', 'rocketNumber', 'upayNumber']);
 const URL_LOCKED_KEYS = new Set(['nidFrontUrl', 'nidBackUrl', 'nidUrl', 'birthCertificateUrl']);
+const IMAGE_ID_LOCKED_KEYS = new Set(['nidFrontImageId', 'nidBackImageId', 'birthCertificateImageId']);
 const TEXT_PAYOUT_KEYS = new Set(['bankName', 'branchName', 'accountHolderName']);
 
 class RouteValidationError extends Error {
@@ -462,6 +469,19 @@ function validateAndSanitizeLockedFields(
           400,
           'invalid_argument',
           `Invalid or unsafe image URL provided for ${LOCKED_FIELD_DISPLAY_LABELS[key] || key}.`
+        );
+      }
+      sanitized[key] = val;
+      continue;
+    }
+
+    if (IMAGE_ID_LOCKED_KEYS.has(key)) {
+      const val = rawValue.trim();
+      if (val && !/^[A-Za-z0-9_-]{8,128}$/.test(val)) {
+        throw new RouteValidationError(
+          400,
+          'invalid_argument',
+          `Invalid image ID provided for ${LOCKED_FIELD_DISPLAY_LABELS[key] || key}.`
         );
       }
       sanitized[key] = val;
@@ -880,6 +900,19 @@ export async function handleUpdateResellerLockedFields(req: Request, res: Respon
     } catch (txErr) {
       if (emailChangedInAuth) await rollbackEmail();
       throw txErr;
+    }
+
+    // Ensure Super Admin uploaded replacement KYC privateImages belong to targetUid for reseller viewing
+    const imageIdKeys = ['nidFrontImageId', 'nidBackImageId', 'birthCertificateImageId'] as const;
+    const assignedImageIds = imageIdKeys
+      .map((k) => (typeof sanitized[k] === 'string' ? sanitized[k].trim() : ''))
+      .filter(Boolean);
+    if (assignedImageIds.length > 0) {
+      await Promise.allSettled(
+        assignedImageIds.map((imgId) =>
+          db.collection('privateImages').doc(imgId).set({ ownerId: targetUid }, { merge: true })
+        )
+      );
     }
 
     const changedGroups = summarizeChangedGroups(changedKeys);

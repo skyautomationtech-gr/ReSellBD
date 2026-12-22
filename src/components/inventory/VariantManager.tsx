@@ -93,7 +93,7 @@ export const VariantManager: React.FC<VariantManagerProps> = ({
       setVariants(updated);
     } catch (err: any) {
       console.error('Error uploading variant image:', err);
-      setVariantUploadError(err?.message || 'ভ্যারিয়েন্ট ছবি আপলোড করা যায়নি।');
+      setVariantUploadError(err?.message || 'Image upload is not available right now. Please try again later.');
     } finally {
       setUploadingVariantIndex(null);
       if (fileInputRefs.current[index]) {

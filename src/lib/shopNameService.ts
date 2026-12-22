@@ -1,5 +1,5 @@
-import { httpsCallable } from 'firebase/functions';
-import { auth, functions } from './firebase';
+import { auth } from './firebase';
+import { getApiBaseUrl } from './emailOtpService';
 import { normalizeShopName } from '../utils/shopName';
 
 export interface CheckShopNameResult {
@@ -7,6 +7,46 @@ export interface CheckShopNameResult {
   shopNameKey: string;
   message?: string;
   isOwn?: boolean;
+}
+
+async function postAuthenticatedShopRoute<T = any>(
+  endpoint: string,
+  payload: Record<string, any>
+): Promise<T> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in again.');
+  }
+
+  const sendOnce = async (forceRefresh: boolean): Promise<Response> => {
+    const idToken = await currentUser.getIdToken(forceRefresh);
+    return fetch(`${getApiBaseUrl()}${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify(payload),
+    });
+  };
+
+  let res = await sendOnce(false);
+  if (res.status === 401) {
+    res = await sendOnce(true);
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Unexpected server response. Please try again.');
+  }
+
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || 'Request failed. Please try again.');
+  }
+
+  return data as T;
 }
 
 /**
@@ -28,7 +68,7 @@ export async function checkShopNameAvailability(
   }
 
   try {
-    const res = await fetch('/api/check-shop-name', {
+    const res = await fetch(`${getApiBaseUrl()}/api/check-shop-name`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ shopName: cleanName, excludeUid }),
@@ -54,7 +94,8 @@ export async function checkShopNameAvailability(
 }
 
 /**
- * Updates a reseller's shop name cleanly on both Blaze Cloud Functions & Spark Free Plan.
+ * Updates a reseller's shop name atomically via POST /api/shop-name/update.
+ * Allowed for Super Admin or a reseller correcting a pending/rejected application.
  */
 export async function updateShopNameAtomic(
   newShopName: string,
@@ -69,37 +110,28 @@ export async function updateShopNameAtomic(
 
   const effectiveUid = targetUid || auth.currentUser?.uid;
 
-  // Check uniqueness via server API first
   const apiCheck = await checkShopNameAvailability(cleanName, effectiveUid);
   if (!apiCheck.available) {
-    throw new Error('This shop name is already taken. Please choose a different name.');
+    throw new Error('This shop name is already taken.');
   }
 
-  // Try Cloud Function 'updateShopName' (Super Admin only)
-  try {
-    const updateCallable = httpsCallable<
-      { newShopName: string; targetUid?: string },
-      { success: boolean; shopNameKey: string }
-    >(functions, 'updateShopName');
+  const data = await postAuthenticatedShopRoute<{
+    ok: true;
+    shopNameKey: string;
+  }>('/api/shop-name/update', {
+    shopName: cleanName,
+    ...(targetUid ? { targetUid } : {}),
+  });
 
-    const res = await updateCallable({ newShopName: cleanName, targetUid });
-    if (res.data?.success) {
-      return res.data;
-    }
-  } catch (fnErr: any) {
-    if (fnErr.message?.includes('already taken') || fnErr.code === 'already-exists') {
-      throw new Error('This shop name is already taken. Please choose a different name.');
-    }
-    throw new Error(
-      fnErr?.message || 'Shop name is locked. Only Super Admin can update a shop name after registration.'
-    );
-  }
-
-  return { success: true, shopNameKey: newKey };
+  return {
+    success: true,
+    shopNameKey: data.shopNameKey || newKey,
+  };
 }
 
 /**
- * Triggers the admin migration to reserve shop names and generate shopNameKey for all existing resellers.
+ * Triggers the Super Admin migration to reserve shop names and generate shopNameKey
+ * for all existing resellers via POST /api/shop-name/migrate.
  */
 export async function runShopNameMigration(): Promise<{
   success: boolean;
@@ -112,20 +144,27 @@ export async function runShopNameMigration(): Promise<{
     resellers: Array<{ uid: string; resellerId: string; email: string; shopName: string }>;
   }>;
 }> {
-  const migrateCallable = httpsCallable<
-    void,
-    {
-      success: boolean;
-      totalResellers: number;
-      migratedCount: number;
-      duplicateCount: number;
-      duplicates: any[];
-    }
-  >(functions, 'migrateShopNames');
+  const data = await postAuthenticatedShopRoute<{
+    ok: true;
+    migrated: number;
+    migratedCount?: number;
+    totalResellers?: number;
+    duplicateCount?: number;
+    duplicates?: Array<{
+      shopNameKey: string;
+      shopName: string;
+      resellers: Array<{ uid: string; resellerId: string; email: string; shopName: string }>;
+    }>;
+  }>('/api/shop-name/migrate', {});
 
-  const res = await migrateCallable();
-  if (res.data?.success) {
-    return res.data;
-  }
-  throw new Error('Failed to run shop name migration.');
+  const migratedCount = Number(data.migratedCount ?? data.migrated ?? 0);
+  const duplicates = Array.isArray(data.duplicates) ? data.duplicates : [];
+
+  return {
+    success: true,
+    totalResellers: Number(data.totalResellers ?? migratedCount + duplicates.length),
+    migratedCount,
+    duplicateCount: Number(data.duplicateCount ?? duplicates.length),
+    duplicates,
+  };
 }

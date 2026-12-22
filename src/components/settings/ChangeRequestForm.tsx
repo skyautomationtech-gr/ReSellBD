@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Calendar,
+  Camera,
   CheckCircle2,
   CreditCard,
   FileText,
@@ -11,6 +12,7 @@ import {
   Send,
   ShieldCheck,
   Store,
+  Trash2,
   X,
 } from 'lucide-react';
 import { ChangeRequest, ChangeRequestFieldKey, PayoutMethod, UserProfile } from '../../types';
@@ -25,7 +27,11 @@ import {
 } from '../../lib/lockedFieldsService';
 import { checkShopNameAvailability } from '../../lib/shopNameService';
 import { normalizeShopName } from '../../utils/shopName';
-import { ImageUploadField } from '../common/ImageUploadField';
+import {
+  getPrivateImage,
+  saveCompressedImage,
+  type PrivateImageKind,
+} from '../../lib/privateImageService';
 
 interface ChangeRequestFormProps {
   user: UserProfile;
@@ -66,6 +72,132 @@ const FIELD_OPTIONS: Array<{
   { key: 'payout', icon: CreditCard },
 ];
 
+const PrivateDocUploadField: React.FC<{
+  label: string;
+  helperText?: string;
+  required?: boolean;
+  kind: PrivateImageKind;
+  imageId: string;
+  previewUrl: string;
+  onUploaded: (imageId: string, previewUrl: string) => void;
+}> = ({ label, helperText, required = false, kind, imageId, previewUrl, onUploaded }) => {
+  const galleryRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const handleFile = async (file: File | undefined) => {
+    if (!file || busy) return;
+    setBusy(true);
+    setUploadError(null);
+    try {
+      const savedId = await saveCompressedImage(file, { kind });
+      const resolvedUrl = await getPrivateImage(savedId);
+      onUploaded(savedId, resolvedUrl);
+    } catch (err: any) {
+      setUploadError(err?.message || 'Could not process this image. Please choose a smaller photo.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-1.5 min-w-0">
+      <label className="block text-xs font-semibold text-slate-700 truncate">
+        {label}
+        {required && <span className="text-rose-500 ml-0.5">*</span>}
+      </label>
+
+      <input
+        ref={galleryRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        onChange={(e) => {
+          void handleFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+        disabled={busy}
+        className="hidden"
+      />
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        capture="environment"
+        onChange={(e) => {
+          void handleFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+        disabled={busy}
+        className="hidden"
+      />
+
+      <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
+          <div className="relative w-20 h-20 shrink-0 rounded-xl overflow-hidden border border-slate-200 bg-white flex items-center justify-center text-slate-400">
+            {previewUrl ? (
+              <img src={previewUrl} alt={label} className="w-full h-full object-cover" />
+            ) : (
+              <div className="flex flex-col items-center justify-center p-1 text-center">
+                <ImagePlus className="w-5 h-5 opacity-70" />
+                <span className="text-[9px] font-medium mt-1 leading-tight opacity-80">No photo</span>
+              </div>
+            )}
+            {busy && (
+              <div className="absolute inset-0 bg-slate-950/65 flex flex-col items-center justify-center text-white">
+                <Loader2 className="w-5 h-5 animate-spin text-[#5EEAD4]" />
+              </div>
+            )}
+          </div>
+
+          <div className="flex-1 min-w-0 space-y-2">
+            <p className="text-[10px] leading-snug text-slate-500">
+              {helperText || 'Gallery or camera (JPEG, PNG, WEBP up to 30 MB, stored securely)'}
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => galleryRef.current?.click()}
+                disabled={busy}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border bg-white hover:bg-slate-100 text-slate-800 border-slate-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                <ImagePlus className="w-3 h-3" />
+                <span>{imageId ? 'Replace' : 'Choose'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => cameraRef.current?.click()}
+                disabled={busy}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border bg-teal-50 hover:bg-teal-100 text-[#04203F] border-teal-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Camera className="w-3 h-3" />
+                <span>Camera</span>
+              </button>
+              {imageId && !busy && (
+                <button
+                  type="button"
+                  onClick={() => onUploaded('', '')}
+                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 text-[11px] font-bold cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>Remove</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {uploadError && (
+        <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>{uploadError}</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
   user,
   initialField = 'shopName',
@@ -91,10 +223,13 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
   const [newEmail, setNewEmail] = useState('');
   const [newDob, setNewDob] = useState(user.dob || '');
   const [nidNumber, setNidNumber] = useState('');
-  const [nidFrontUrl, setNidFrontUrl] = useState('');
-  const [nidBackUrl, setNidBackUrl] = useState('');
+  const [nidFrontImageId, setNidFrontImageId] = useState('');
+  const [nidFrontPreview, setNidFrontPreview] = useState('');
+  const [nidBackImageId, setNidBackImageId] = useState('');
+  const [nidBackPreview, setNidBackPreview] = useState('');
   const [birthCertNumber, setBirthCertNumber] = useState('');
-  const [birthCertUrl, setBirthCertUrl] = useState('');
+  const [birthCertImageId, setBirthCertImageId] = useState('');
+  const [birthCertPreview, setBirthCertPreview] = useState('');
 
   // Payout action: add / edit / remove / set_default
   const [payoutAction, setPayoutAction] = useState<'add' | 'edit' | 'remove' | 'set_default'>(
@@ -119,7 +254,8 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
   );
 
   const [reason, setReason] = useState(payoutPrefill?.reason || '');
-  const [proofUrl, setProofUrl] = useState('');
+  const [proofImageId, setProofImageId] = useState('');
+  const [proofPreview, setProofPreview] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [showConfirmSheet, setShowConfirmSheet] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -275,7 +411,7 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
     requestedValueSummary: string;
     requestedData: Record<string, any>;
     requestedPayoutEntry?: any;
-    newDocumentUrl?: string;
+    newDocumentImageId?: string;
   } | null => {
     setError(null);
 
@@ -352,23 +488,23 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
     }
 
     if (fieldKey === 'nid_image') {
-      if (!nidFrontUrl) {
+      if (!nidFrontImageId) {
         setError('Please upload the new NID photo. এনআইডির নতুন ছবি আপলোড করুন।');
         return null;
       }
       return {
-        requestedValueSummary: nidBackUrl ? 'New NID Front & Back images' : 'New NID Front image',
-        newDocumentUrl: nidFrontUrl,
+        requestedValueSummary: nidBackImageId ? 'New NID Front & Back images' : 'New NID Front image',
+        newDocumentImageId: nidFrontImageId,
         requestedData: {
           documentType: 'nid',
-          nidFrontUrl,
-          ...(nidBackUrl ? { nidBackUrl } : {}),
+          nidFrontImageId,
+          ...(nidBackImageId ? { nidBackImageId } : {}),
         },
       };
     }
 
     if (fieldKey === 'birth_certificate') {
-      if (!birthCertNumber.trim() && !birthCertUrl) {
+      if (!birthCertNumber.trim() && !birthCertImageId) {
         setError('Enter new Birth Certificate number or upload photo.');
         return null;
       }
@@ -376,11 +512,11 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
         requestedValueSummary: birthCertNumber.trim()
           ? `Cert No: ${birthCertNumber.trim()}`
           : 'New Birth Certificate Document',
-        newDocumentUrl: birthCertUrl || '',
+        newDocumentImageId: birthCertImageId || '',
         requestedData: {
           documentType: 'birth_certificate',
           ...(birthCertNumber.trim() ? { birthCertificateNumber: birthCertNumber.trim() } : {}),
-          ...(birthCertUrl ? { birthCertificateUrl: birthCertUrl } : {}),
+          ...(birthCertImageId ? { birthCertificateImageId: birthCertImageId } : {}),
         },
       };
     }
@@ -533,7 +669,7 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
         fieldKey,
         oldValueMasked: maskedOldValue,
         newValue: preview.requestedValueSummary,
-        newDocumentUrl: preview.newDocumentUrl || proofUrl || '',
+        newDocumentImageId: preview.newDocumentImageId || proofImageId || '',
         currentValueSummary: maskedOldValue,
         requestedValueSummary: preview.requestedValueSummary,
         currentData: {
@@ -544,19 +680,23 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
         requestedData: preview.requestedData,
         requestedPayoutEntry: preview.requestedPayoutEntry,
         reason: reason.trim(),
-        proofUrl: proofUrl || preview.newDocumentUrl || '',
+        proofImageId: proofImageId || preview.newDocumentImageId || '',
       });
 
       setShowConfirmSheet(false);
       setReason('');
-      setProofUrl('');
+      setProofImageId('');
+      setProofPreview('');
       setNewShopName('');
       setNewEmail('');
       setNidNumber('');
-      setNidFrontUrl('');
-      setNidBackUrl('');
+      setNidFrontImageId('');
+      setNidFrontPreview('');
+      setNidBackImageId('');
+      setNidBackPreview('');
       setBirthCertNumber('');
-      setBirthCertUrl('');
+      setBirthCertImageId('');
+      setBirthCertPreview('');
       setPayoutAccountNumber('');
       await loadPending();
 
@@ -742,33 +882,42 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 font-mono text-[13px] focus:outline-none focus:ring-2 focus:ring-[#0E9AA7]/25 focus:border-[#0E9AA7]"
               />
             </div>
-            <ImageUploadField
+            <PrivateDocUploadField
               label="NID Photo (Supporting Proof)"
               helperText="সাপোর্টিং ডকুমেন্ট (ঐচ্ছিক, ৩০ MB পর্যন্ত)"
-              value={proofUrl}
-              onChange={(url) => setProofUrl(url)}
-              storagePath={`changeRequests/${user.uid}`}
-              size="sm"
+              kind="support_attachment"
+              imageId={proofImageId}
+              previewUrl={proofPreview}
+              onUploaded={(id, url) => {
+                setProofImageId(id);
+                setProofPreview(url);
+              }}
             />
           </div>
         )}
 
         {fieldKey === 'nid_image' && (
           <div className="space-y-2.5">
-            <ImageUploadField
+            <PrivateDocUploadField
               label="New NID Front Photo • এনআইডি সামনের ছবি"
               required
-              value={nidFrontUrl}
-              onChange={(url) => setNidFrontUrl(url)}
-              storagePath={`changeRequests/${user.uid}`}
-              size="sm"
+              kind="nid_front"
+              imageId={nidFrontImageId}
+              previewUrl={nidFrontPreview}
+              onUploaded={(id, url) => {
+                setNidFrontImageId(id);
+                setNidFrontPreview(url);
+              }}
             />
-            <ImageUploadField
+            <PrivateDocUploadField
               label="New NID Back Photo (Optional) • পেছনের ছবি"
-              value={nidBackUrl}
-              onChange={(url) => setNidBackUrl(url)}
-              storagePath={`changeRequests/${user.uid}`}
-              size="sm"
+              kind="nid_back"
+              imageId={nidBackImageId}
+              previewUrl={nidBackPreview}
+              onUploaded={(id, url) => {
+                setNidBackImageId(id);
+                setNidBackPreview(url);
+              }}
             />
           </div>
         )}
@@ -787,12 +936,15 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
                 className="w-full h-10 px-3 rounded-xl border border-slate-200 font-mono text-[13px] focus:outline-none focus:ring-2 focus:ring-[#0E9AA7]/25 focus:border-[#0E9AA7]"
               />
             </div>
-            <ImageUploadField
+            <PrivateDocUploadField
               label="New Birth Certificate Photo • জন্ম নিবন্ধন ছবি"
-              value={birthCertUrl}
-              onChange={(url) => setBirthCertUrl(url)}
-              storagePath={`changeRequests/${user.uid}`}
-              size="sm"
+              kind="birth_certificate"
+              imageId={birthCertImageId}
+              previewUrl={birthCertPreview}
+              onUploaded={(id, url) => {
+                setBirthCertImageId(id);
+                setBirthCertPreview(url);
+              }}
             />
           </div>
         )}
@@ -999,13 +1151,16 @@ export const ChangeRequestForm: React.FC<ChangeRequestFormProps> = ({
 
         {/* Supporting Document (if not already an image field) */}
         {fieldKey !== 'nid_image' && fieldKey !== 'birth_certificate' && fieldKey !== 'nid' && (
-          <ImageUploadField
+          <PrivateDocUploadField
             label="Supporting Proof (Optional) • সাপোর্টিং ছবি"
             helperText="Gallery or camera (up to 30 MB, compressed automatically)"
-            value={proofUrl}
-            onChange={(url) => setProofUrl(url)}
-            storagePath={`changeRequests/${user.uid}`}
-            size="xs"
+            kind="support_attachment"
+            imageId={proofImageId}
+            previewUrl={proofPreview}
+            onUploaded={(id, url) => {
+              setProofImageId(id);
+              setProofPreview(url);
+            }}
           />
         )}
 

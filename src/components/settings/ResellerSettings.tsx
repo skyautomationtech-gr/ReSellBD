@@ -412,21 +412,6 @@ export const ResellerSettings: React.FC<ResellerSettingsProps> = ({
   // ==========================================
   // HANDLERS FOR SECTION 1: ACCOUNT & PROFILE
   // ==========================================
-  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      if (file.size > 2 * 1024 * 1024) {
-        showToast('Profile photo size must be under 2MB', 'error');
-        return;
-      }
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        setProfilePhotoUrl(reader.result as string);
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
   const handleSaveAccountProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!fullName.trim() || !mobile.trim()) {
@@ -942,7 +927,14 @@ export const ResellerSettings: React.FC<ResellerSettingsProps> = ({
           {(() => {
             const hasPayout = payoutMethods.length > 0;
             const hasEmailVerified = Boolean(profile.emailVerified);
-            const hasDocs = Boolean(profile.nidFrontUrl || profile.birthCertificateUrl || profile.documentsSubmitted);
+            const hasDocs = Boolean(
+              profile.nidFrontImageId ||
+                profile.nidBackImageId ||
+                profile.birthCertificateImageId ||
+                profile.nidFrontUrl ||
+                profile.birthCertificateUrl ||
+                profile.documentsSubmitted
+            );
             const hasLogo = Boolean(profile.shopPhotoUrl || profile.shopLogoUrl || profile.profilePhotoUrl);
 
             const checks = [
@@ -1652,6 +1644,7 @@ export const ResellerSettings: React.FC<ResellerSettingsProps> = ({
         <AppPreferencesSection
           user={profile}
           canAccessFullApp={canAccessFullApp}
+          hideHeader={hideHeader}
           onOpenLockedModal={onOpenLockedModal}
           onRefreshUser={async () => {
             try {
@@ -1674,6 +1667,7 @@ export const ResellerSettings: React.FC<ResellerSettingsProps> = ({
         <AppVersionSection
           user={profile}
           canAccessFullApp={canAccessFullApp}
+          hideHeader={hideHeader}
           onRefreshUser={async () => {
             try {
               const snap = await getDoc(doc(db, "users", user.uid));
@@ -1695,6 +1689,7 @@ export const ResellerSettings: React.FC<ResellerSettingsProps> = ({
         <AccountInfoSection
           user={profile}
           canAccessFullApp={canAccessFullApp}
+          hideHeader={hideHeader}
           initialPolicyKey={selectedPolicyKey}
           onRefreshUser={async () => {
             try {
@@ -1720,6 +1715,7 @@ export const ResellerSettings: React.FC<ResellerSettingsProps> = ({
         <HelpSupportSection
           user={profile}
           canAccessFullApp={canAccessFullApp}
+          hideHeader={hideHeader}
           onOpenLockedModal={onOpenLockedModal}
           onRefreshUser={async () => {
             try {
@@ -1742,6 +1738,7 @@ export const ResellerSettings: React.FC<ResellerSettingsProps> = ({
         <PrivacyDataSection
           user={profile}
           canAccessFullApp={canAccessFullApp}
+          hideHeader={hideHeader}
           onNavigateSection={(sec) => setActiveSection(sec as any)}
           onOpenPolicy={(policyKey) => {
             setSelectedPolicyKey(policyKey);

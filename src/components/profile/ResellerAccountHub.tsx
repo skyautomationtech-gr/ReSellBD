@@ -2155,15 +2155,9 @@ export const ResellerAccountHub: React.FC<ResellerAccountHubProps> = ({
                   ) : (
                     <div className="bg-white rounded-[14px] border border-slate-200/85 p-6 text-center">
                       <p className="text-[13px] font-medium text-slate-500">
-                        More options coming soon
+                        No options available here right now.
                       </p>
                     </div>
-                  )}
-
-                  {activeCategory.id === 'account_actions' && (
-                    <p className="text-center text-[12px] font-medium text-slate-400 pt-2">
-                      More options coming soon • আরও অপশন শীঘ্রই আসছে
-                    </p>
                   )}
                 </div>
               )}

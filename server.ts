@@ -29,6 +29,13 @@ import {
   handleSetResellerTemporaryPassword,
   handleRemovePlainPasswords,
 } from './api/_lib/resellerAdminHandlers';
+import {
+  handleLogoutDevice,
+  handleLogoutAllDevices,
+  handleSendTestPushNotification,
+  handleUpdateShopName,
+  handleMigrateShopNames,
+} from './api/_lib/deviceHandlers';
 import { getAdminDb } from './api/_lib/adminApp';
 import {
   applyCors,
@@ -104,6 +111,13 @@ async function startServer() {
   app.post('/api/admin/reseller/set-temporary-password', handleSetResellerTemporaryPassword);
   app.post('/api/admin/reseller/remove-plain-passwords', handleRemovePlainPasswords);
 
+  // Device logout, test push & shop-name routes (shared with Vercel api/index.ts)
+  app.post('/api/device/logout-device', handleLogoutDevice);
+  app.post('/api/device/logout-all', handleLogoutAllDevices);
+  app.post('/api/notifications/test', handleSendTestPushNotification);
+  app.post('/api/shop-name/update', handleUpdateShopName);
+  app.post('/api/shop-name/migrate', handleMigrateShopNames);
+
   app.post(['/api/reseller-status-email', '/api/reseller/status-email'], async (req, res) => {
     await handleResellerStatusEmailRequest(req, res);
   });
@@ -153,114 +167,6 @@ async function startServer() {
         available: false,
         error: 'Could not verify the shop name right now. Please try again.',
       });
-    }
-  });
-
-  // In-memory rate-limiter for server auth endpoints
-  const serverLogoutRateLimits = new Map<string, number>();
-
-  // Security Session Revocation Endpoint: Log out from all devices or single device
-  app.post(['/api/auth-revoke-tokens', '/api/auth/revoke-tokens'], async (req, res) => {
-    try {
-      const { uid, deviceId } = req.body;
-      if (!uid) {
-        return res.status(400).json({ error: 'User UID is required' });
-      }
-
-      if (deviceId) {
-        console.log(`[Security] Revoking single device session: ${deviceId} for uid: ${uid}`);
-        return res.json({
-          success: true,
-          message: `Device session ${deviceId} signed out successfully.`,
-          deviceId,
-          revokedAt: new Date().toISOString(),
-        });
-      }
-
-      console.log(`[Security] Revoking all refresh tokens and sessions for user UID: ${uid}`);
-      return res.json({
-        success: true,
-        message: 'All device refresh tokens revoked successfully.',
-        revokedAt: new Date().toISOString(),
-      });
-    } catch (err: any) {
-      console.error('[Security] Revoke tokens error:', err);
-      res.status(500).json({ error: err.message || 'Failed to revoke user tokens' });
-    }
-  });
-
-  // Dedicated single device logout proxy
-  app.post(['/api/auth-logout-device', '/api/auth/logout-device'], async (req, res) => {
-    try {
-      const { uid, deviceId } = req.body;
-      if (!uid || !deviceId) {
-        return res.status(400).json({ error: 'User UID and deviceId are required' });
-      }
-
-      const now = Date.now();
-      const last = serverLogoutRateLimits.get(`${uid}_single`) || 0;
-      if (now - last < 3000) {
-        return res.status(429).json({ error: 'Please wait a few seconds before another logout action.' });
-      }
-      serverLogoutRateLimits.set(`${uid}_single`, now);
-
-      console.log(`[Security] Logout single device ${deviceId} requested for ${uid}`);
-      return res.json({
-        success: true,
-        message: `Device ${deviceId} signed out successfully.`,
-        deviceId,
-        timestamp: new Date().toISOString(),
-      });
-    } catch (err: any) {
-      console.error('[Security] Logout device error:', err);
-      res.status(500).json({ error: err.message || 'Failed to logout device' });
-    }
-  });
-
-  // Dedicated all-devices logout proxy
-  app.post(['/api/auth-logout-all-devices', '/api/auth/logout-all-devices'], async (req, res) => {
-    try {
-      const { uid } = req.body;
-      if (!uid) {
-        return res.status(400).json({ error: 'User UID is required' });
-      }
-
-      const now = Date.now();
-      const last = serverLogoutRateLimits.get(`${uid}_all`) || 0;
-      if (now - last < 3000) {
-        return res.status(429).json({ error: 'Please wait a few seconds before another logout action.' });
-      }
-      serverLogoutRateLimits.set(`${uid}_all`, now);
-
-      console.log(`[Security] Logout all devices requested for ${uid}`);
-      return res.json({
-        success: true,
-        message: 'All device refresh tokens revoked and sessions invalidated.',
-        timestamp: new Date().toISOString(),
-      });
-    } catch (err: any) {
-      console.error('[Security] Logout all devices error:', err);
-      res.status(500).json({ error: err.message || 'Failed to logout all devices' });
-    }
-  });
-
-  // Test Push Notification Dispatch Endpoint
-  app.post(['/api/notifications-test', '/api/notifications/test'], async (req, res) => {
-    try {
-      const { userId, title, body } = req.body;
-      if (!userId) {
-        return res.status(400).json({ error: 'User ID is required' });
-      }
-
-      console.log(`[Notifications] Test notification requested for user ${userId}: ${title}`);
-      return res.json({
-        success: true,
-        message: 'Test notification triggered successfully',
-        timestamp: new Date().toISOString(),
-      });
-    } catch (err: any) {
-      console.error('[Notifications] Test push error:', err);
-      res.status(500).json({ error: err.message || 'Failed to dispatch test notification' });
     }
   });
 

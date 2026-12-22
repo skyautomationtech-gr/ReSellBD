@@ -15,6 +15,7 @@ import { useScrollToTop } from '../../utils/scrollToTop';
 interface AppPreferencesSectionProps {
   user: UserProfile;
   canAccessFullApp?: boolean;
+  hideHeader?: boolean;
   onOpenLockedModal?: (featureName?: string) => void;
   onRefreshUser?: () => void;
   onBack?: () => void;
@@ -23,6 +24,7 @@ interface AppPreferencesSectionProps {
 export const AppPreferencesSection: React.FC<AppPreferencesSectionProps> = ({
   user,
   canAccessFullApp = true,
+  hideHeader: _hideHeader = false,
   onOpenLockedModal,
   onRefreshUser,
   onBack,

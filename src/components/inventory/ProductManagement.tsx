@@ -3,7 +3,14 @@ import { db, storage } from '../../lib/firebase';
 import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, serverTimestamp, onSnapshot } from 'firebase/firestore';
 import { ref, uploadBytesResumable, getDownloadURL, deleteObject } from 'firebase/storage';
 import { normalizeProduct } from '../../lib/productHelper';
-import { uploadImageToStorage, deleteStorageFileByUrl, validateImageFile } from '../../hooks/useImageUpload';
+import {
+  IS_STORAGE_CONFIGURED,
+  STORAGE_NOT_CONFIGURED_MESSAGE,
+  mapStorageError,
+  uploadImageToStorage,
+  deleteStorageFileByUrl,
+  validateImageFile,
+} from '../../hooks/useImageUpload';
 import { Product, Category, Brand, UserProfile, ProductMedia, ProductVideoMedia, ProductVariant } from '../../types';
 import { VariantManager } from './VariantManager';
 import { SocialShareModal } from './SocialShareModal';
@@ -283,18 +290,53 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({ user }) =>
 
       try {
         if (isVideo) {
+          if (!IS_STORAGE_CONFIGURED) {
+            throw new Error(STORAGE_NOT_CONFIGURED_MESSAGE);
+          }
           const videoPath = `${productFolder}/videos/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.mp4`;
           const storageRef = ref(storage, videoPath);
           const task = uploadBytesResumable(storageRef, file, { contentType: file.type || 'video/mp4' });
           const downloadUrl = await new Promise<string>((resolve, reject) => {
+            let settled = false;
+            const timer = window.setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              try {
+                task.cancel();
+              } catch {
+                // ignore
+              }
+              reject(new Error(STORAGE_NOT_CONFIGURED_MESSAGE));
+            }, 30 * 1000);
+
             task.on(
               'state_changed',
               (snap) => {
+                if (settled) return;
                 const pct = snap.totalBytes > 0 ? Math.round((snap.bytesTransferred / snap.totalBytes) * 95) : 50;
                 setUploadingFiles(prev => prev.map(f => f.name === file.name ? { ...f, progress: pct } : f));
               },
-              reject,
-              async () => resolve(await getDownloadURL(task.snapshot.ref))
+              (err) => {
+                if (settled) return;
+                settled = true;
+                window.clearTimeout(timer);
+                reject(new Error(mapStorageError(err)));
+              },
+              async () => {
+                if (settled) return;
+                try {
+                  const url = await getDownloadURL(task.snapshot.ref);
+                  if (settled) return;
+                  settled = true;
+                  window.clearTimeout(timer);
+                  resolve(url);
+                } catch (urlErr: any) {
+                  if (settled) return;
+                  settled = true;
+                  window.clearTimeout(timer);
+                  reject(new Error(mapStorageError(urlErr)));
+                }
+              }
             );
           });
           setUploadingFiles(prev => prev.map(f => f.name === file.name ? { ...f, progress: 100 } : f));
@@ -324,7 +366,7 @@ export const ProductManagement: React.FC<ProductManagementProps> = ({ user }) =>
         }
       } catch (err: any) {
         console.error('File upload error:', err);
-        setFormError(err?.message || `Failed to upload ${file.name}`);
+        setFormError(err?.message || 'Image upload is not available right now. Please try again later.');
       } finally {
         setUploadingFiles(prev => prev.filter(f => f.name !== file.name));
       }

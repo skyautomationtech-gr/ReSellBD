@@ -51,6 +51,56 @@ import {
   SavedAddress,
   UserProfile,
 } from '../../types';
+import { useResolvedPrivateImage } from '../common/PrivateImage';
+
+interface SummaryDocThumbItem {
+  label: string;
+  imageId?: string;
+  url?: string;
+}
+
+const SummaryDocThumbButton: React.FC<{
+  docItem: SummaryDocThumbItem;
+  onPreview: (resolvedUrl: string) => void;
+}> = ({ docItem, onPreview }) => {
+  const { src, loading, error } = useResolvedPrivateImage(docItem.imageId, docItem.url);
+
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center gap-1">
+        <div className="w-16 h-11 rounded-[10px] border border-slate-200 bg-slate-200 animate-pulse" />
+        <span className="text-[10px] font-medium text-slate-500">{docItem.label}</span>
+      </div>
+    );
+  }
+
+  if (error || !src) {
+    return (
+      <div className="flex flex-col items-center gap-1">
+        <div className="w-16 h-11 rounded-[10px] border border-slate-200 bg-slate-100 flex items-center justify-center text-[9px] text-slate-400 text-center px-1 leading-tight">
+          Image not available
+        </div>
+        <span className="text-[10px] font-medium text-slate-500">{docItem.label}</span>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onPreview(src)}
+      className="group flex flex-col items-center gap-1 cursor-pointer"
+      aria-label={`Preview ${docItem.label}`}
+    >
+      <img
+        src={src}
+        alt={docItem.label}
+        className="w-16 h-11 rounded-[10px] object-cover border border-slate-200 bg-slate-100 group-hover:opacity-90"
+      />
+      <span className="text-[10px] font-medium text-slate-500">{docItem.label}</span>
+    </button>
+  );
+};
 import {
   BdDistrict,
   BdDivision,
@@ -500,7 +550,10 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
         id: 'identity',
         label: 'Identity verification doc',
         done: Boolean(
-          profile.nidFrontUrl ||
+          profile.nidFrontImageId ||
+            profile.nidBackImageId ||
+            profile.birthCertificateImageId ||
+            profile.nidFrontUrl ||
             profile.nidUrl ||
             profile.birthCertificateUrl ||
             profile.documentsSubmitted
@@ -1083,14 +1136,24 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
 
   // Sub-page: Read-Only Personal Information / View Profile
   if (showPersonalSummary) {
-    const docThumbs = [
-      profile.nidFrontUrl ? { label: 'NID Front', url: profile.nidFrontUrl } : null,
-      profile.nidBackUrl ? { label: 'NID Back', url: profile.nidBackUrl } : null,
-      !profile.nidFrontUrl && profile.nidUrl ? { label: 'NID Copy', url: profile.nidUrl } : null,
-      profile.birthCertificateUrl
-        ? { label: 'Birth Certificate', url: profile.birthCertificateUrl }
+    const docThumbs: SummaryDocThumbItem[] = [
+      profile.nidFrontImageId || profile.nidFrontUrl
+        ? { label: 'NID Front', imageId: profile.nidFrontImageId, url: profile.nidFrontUrl }
         : null,
-    ].filter(Boolean) as Array<{ label: string; url: string }>;
+      profile.nidBackImageId || profile.nidBackUrl
+        ? { label: 'NID Back', imageId: profile.nidBackImageId, url: profile.nidBackUrl }
+        : null,
+      !profile.nidFrontImageId && !profile.nidFrontUrl && profile.nidUrl
+        ? { label: 'NID Copy', url: profile.nidUrl }
+        : null,
+      profile.birthCertificateImageId || profile.birthCertificateUrl
+        ? {
+            label: 'Birth Certificate',
+            imageId: profile.birthCertificateImageId,
+            url: profile.birthCertificateUrl,
+          }
+        : null,
+    ].filter(Boolean) as SummaryDocThumbItem[];
 
     const defaultPayout =
       profile.payoutMethods?.find((m) => m.isDefault) || profile.payoutMethods?.[0];
@@ -1356,22 +1419,11 @@ export const AccountProfilePage: React.FC<AccountProfilePageProps> = ({
             {docThumbs.length > 0 ? (
               <div className="flex items-center gap-2 flex-wrap">
                 {docThumbs.map((docItem) => (
-                  <button
+                  <SummaryDocThumbButton
                     key={docItem.label}
-                    type="button"
-                    onClick={() => setSummaryPreviewUrl(docItem.url)}
-                    className="group flex flex-col items-center gap-1 cursor-pointer"
-                    aria-label={`Preview ${docItem.label}`}
-                  >
-                    <img
-                      src={docItem.url}
-                      alt={docItem.label}
-                      className="w-16 h-11 rounded-[10px] object-cover border border-slate-200 bg-slate-100 group-hover:opacity-90"
-                    />
-                    <span className="text-[10px] font-medium text-slate-500">
-                      {docItem.label}
-                    </span>
-                  </button>
+                    docItem={docItem}
+                    onPreview={(resolvedUrl) => setSummaryPreviewUrl(resolvedUrl)}
+                  />
                 ))}
               </div>
             ) : (

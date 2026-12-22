@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { doc, getDoc, runTransaction, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../../lib/firebase';
 import { PayoutMethod, UserProfile, UserRole, UserStatus } from '../../types';
@@ -13,12 +13,13 @@ import { notifyResellerStatusEmail } from '../../lib/resellerStatusEmailService'
 import { 
   X, Shield, User, Store, Phone, Mail, MapPin, CreditCard, 
   Percent, FileText, CheckCircle2, AlertCircle, Key, Lock,
-  Building2, Landmark, Smartphone, Save, MessageCircle, Tag, Loader2, Send, Copy, Plus, Trash2
+  Building2, Landmark, Smartphone, Save, MessageCircle, Tag, Loader2, Send, Copy, Plus, Trash2,
+  Camera, ImagePlus, RefreshCw
 } from 'lucide-react';
 import { checkShopNameAvailability } from '../../lib/shopNameService';
 import { normalizeShopName } from '../../utils/shopName';
 import { ImageUploadField } from '../common/ImageUploadField';
-
+import { getPrivateImage, saveCompressedImage, type PrivateImageKind } from '../../lib/privateImageService';
 import { fetchUserLoginHistory, LoginHistoryItem } from '../../lib/deviceSecurity';
 
 const SOLE_SUPER_ADMIN_EMAIL = 'skyautomationtech@gmail.com';
@@ -30,6 +31,131 @@ interface EditUserModalProps {
   currentUser?: UserProfile;
   onUserUpdated: () => void;
 }
+
+const PrivateKycDocField: React.FC<{
+  label: string;
+  placeholderText: string;
+  kind: PrivateImageKind;
+  src: string;
+  loading: boolean;
+  error: boolean;
+  disabled: boolean;
+  onUploaded: (imageId: string, previewUrl: string) => void;
+  onRemove: () => void;
+}> = ({ label, placeholderText, kind, src, loading, error, disabled, onUploaded, onRemove }) => {
+  const galleryRef = useRef<HTMLInputElement | null>(null);
+  const cameraRef = useRef<HTMLInputElement | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  const handleFile = async (file: File | undefined) => {
+    if (!file || busy || disabled) return;
+    setBusy(true);
+    setUploadError(null);
+    try {
+      const savedId = await saveCompressedImage(file, { kind });
+      const resolvedUrl = await getPrivateImage(savedId);
+      onUploaded(savedId, resolvedUrl);
+    } catch (err: any) {
+      setUploadError(err?.message || 'Could not process image. Please choose a smaller photo.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-1.5 min-w-0">
+      <label className="block text-xs font-semibold text-slate-700 truncate">{label}</label>
+      <input
+        ref={galleryRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        onChange={(e) => {
+          void handleFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+        disabled={disabled || busy}
+        className="hidden"
+      />
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp"
+        capture="environment"
+        onChange={(e) => {
+          void handleFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+        disabled={disabled || busy}
+        className="hidden"
+      />
+
+      <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2.5">
+        <div className="relative w-full h-24 rounded-xl overflow-hidden border border-slate-200 bg-white flex items-center justify-center text-slate-400">
+          {loading ? (
+            <div className="w-full h-full bg-slate-200 animate-pulse" />
+          ) : error && !src ? (
+            <span className="text-[11px] font-medium text-slate-500 px-2 text-center">
+              Image not available
+            </span>
+          ) : src ? (
+            <img src={src} alt={label} className="w-full h-full object-cover" />
+          ) : (
+            <div className="flex flex-col items-center justify-center p-2 text-center">
+              <ImagePlus className="w-5 h-5 opacity-70" />
+              <span className="text-[9px] font-medium mt-1 opacity-80">{placeholderText}</span>
+            </div>
+          )}
+          {busy && (
+            <div className="absolute inset-0 bg-slate-950/65 flex items-center justify-center text-white">
+              <Loader2 className="w-5 h-5 animate-spin text-[#5EEAD4]" />
+            </div>
+          )}
+        </div>
+
+        {!disabled && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => galleryRef.current?.click()}
+              disabled={busy}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border bg-white hover:bg-slate-100 text-slate-800 border-slate-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+            >
+              {src ? <RefreshCw className="w-3 h-3" /> : <ImagePlus className="w-3 h-3" />}
+              <span>{src ? 'Replace' : 'Choose'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => cameraRef.current?.click()}
+              disabled={busy}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border bg-teal-50 hover:bg-teal-100 text-[#04203F] border-teal-200 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+            >
+              <Camera className="w-3 h-3" />
+              <span>Camera</span>
+            </button>
+            {(src || error) && !busy && (
+              <button
+                type="button"
+                onClick={onRemove}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 text-[11px] font-bold cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Remove</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {uploadError && (
+        <div className="flex items-start gap-1.5 px-2.5 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-medium">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>{uploadError}</span>
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const EditUserModal: React.FC<EditUserModalProps> = ({
   isOpen,
@@ -59,8 +185,11 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
     nidUrl: '',
     nidFrontUrl: '',
     nidBackUrl: '',
+    nidFrontImageId: '',
+    nidBackImageId: '',
     birthCertificateNumber: '',
     birthCertificateUrl: '',
+    birthCertificateImageId: '',
     profilePhotoUrl: '',
     shopPhotoUrl: '',
     customCommissionRate: '',
@@ -82,6 +211,20 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [activeTab, setActiveTab] = useState<'profile' | 'location' | 'financial' | 'documents' | 'security'>('profile');
+  const [privateDocPreviews, setPrivateDocPreviews] = useState<{
+    nidFront: string;
+    nidBack: string;
+    birthCertificate: string;
+  }>({ nidFront: '', nidBack: '', birthCertificate: '' });
+  const [privateDocStates, setPrivateDocStates] = useState<{
+    nidFront: { loading: boolean; error: boolean };
+    nidBack: { loading: boolean; error: boolean };
+    birthCertificate: { loading: boolean; error: boolean };
+  }>({
+    nidFront: { loading: false, error: false },
+    nidBack: { loading: false, error: false },
+    birthCertificate: { loading: false, error: false },
+  });
   const [userLogins, setUserLogins] = useState<LoginHistoryItem[]>([]);
   const [loadingLogins, setLoadingLogins] = useState(false);
 
@@ -159,8 +302,11 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
         nidUrl: targetUser.nidUrl || '',
         nidFrontUrl: targetUser.nidFrontUrl || targetUser.nidUrl || '',
         nidBackUrl: targetUser.nidBackUrl || '',
+        nidFrontImageId: targetUser.nidFrontImageId || '',
+        nidBackImageId: targetUser.nidBackImageId || '',
         birthCertificateNumber: targetUser.birthCertificateNumber || '',
         birthCertificateUrl: targetUser.birthCertificateUrl || '',
+        birthCertificateImageId: targetUser.birthCertificateImageId || '',
         profilePhotoUrl: targetUser.profilePhotoUrl || '',
         shopPhotoUrl: targetUser.shopPhotoUrl || '',
         customCommissionRate: targetUser.customCommissionRate !== undefined ? String(targetUser.customCommissionRate) : '',
@@ -176,6 +322,12 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
         upayNumber: targetUser.upayNumber || '',
         adminNotes: targetUser.adminNotes || '',
       });
+      setPrivateDocPreviews({ nidFront: '', nidBack: '', birthCertificate: '' });
+      setPrivateDocStates({
+        nidFront: { loading: false, error: false },
+        nidBack: { loading: false, error: false },
+        birthCertificate: { loading: false, error: false },
+      });
       setPayoutMethodsList(Array.isArray(targetUser.payoutMethods) ? targetUser.payoutMethods : []);
       setGeneratedTempPassword(null);
       setCustomTempPassword('');
@@ -186,6 +338,51 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
       setErrorMsg('');
     }
   }, [targetUser, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !targetUser) return;
+    let cancelled = false;
+
+    const needsFront = Boolean(!targetUser.nidFrontUrl && !targetUser.nidUrl && targetUser.nidFrontImageId);
+    const needsBack = Boolean(!targetUser.nidBackUrl && targetUser.nidBackImageId);
+    const needsBirth = Boolean(!targetUser.birthCertificateUrl && targetUser.birthCertificateImageId);
+
+    setPrivateDocStates({
+      nidFront: { loading: needsFront, error: false },
+      nidBack: { loading: needsBack, error: false },
+      birthCertificate: { loading: needsBirth, error: false },
+    });
+
+    const resolveOne = async (
+      key: 'nidFront' | 'nidBack' | 'birthCertificate',
+      imageId?: string,
+      needed?: boolean
+    ) => {
+      if (!needed || !imageId) return;
+      try {
+        const dataUrl = await getPrivateImage(imageId);
+        if (!cancelled) {
+          setPrivateDocPreviews((prev) => ({ ...prev, [key]: dataUrl }));
+          setPrivateDocStates((prev) => ({ ...prev, [key]: { loading: false, error: false } }));
+        }
+      } catch {
+        if (!cancelled) {
+          setPrivateDocPreviews((prev) => ({ ...prev, [key]: '' }));
+          setPrivateDocStates((prev) => ({ ...prev, [key]: { loading: false, error: true } }));
+        }
+      }
+    };
+
+    void Promise.all([
+      resolveOne('nidFront', targetUser.nidFrontImageId, needsFront),
+      resolveOne('nidBack', targetUser.nidBackImageId, needsBack),
+      resolveOne('birthCertificate', targetUser.birthCertificateImageId, needsBirth),
+    ]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, targetUser]);
 
   if (!isOpen || !targetUser) return null;
 
@@ -244,11 +441,23 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
       if ((formData.nidBackUrl || '').trim() !== (targetUser.nidBackUrl || '').trim()) {
         lockedUpdates.nidBackUrl = (formData.nidBackUrl || '').trim();
       }
+      if ((formData.nidFrontImageId || '').trim() !== (targetUser.nidFrontImageId || '').trim()) {
+        lockedUpdates.nidFrontImageId = (formData.nidFrontImageId || '').trim();
+      }
+      if ((formData.nidBackImageId || '').trim() !== (targetUser.nidBackImageId || '').trim()) {
+        lockedUpdates.nidBackImageId = (formData.nidBackImageId || '').trim();
+      }
       if ((formData.birthCertificateNumber || '').trim() !== (targetUser.birthCertificateNumber || '').trim()) {
         lockedUpdates.birthCertificateNumber = (formData.birthCertificateNumber || '').trim();
       }
       if ((formData.birthCertificateUrl || '').trim() !== (targetUser.birthCertificateUrl || '').trim()) {
         lockedUpdates.birthCertificateUrl = (formData.birthCertificateUrl || '').trim();
+      }
+      if (
+        (formData.birthCertificateImageId || '').trim() !==
+        (targetUser.birthCertificateImageId || '').trim()
+      ) {
+        lockedUpdates.birthCertificateImageId = (formData.birthCertificateImageId || '').trim();
       }
       if (formData.payoutMethod !== (targetUser.payoutMethod || 'bkash')) {
         lockedUpdates.payoutMethod = formData.payoutMethod;
@@ -1184,46 +1393,90 @@ export const EditUserModal: React.FC<EditUserModalProps> = ({
                 />
 
                 {formData.documentType === 'birth_certificate' ? (
-                  <ImageUploadField
+                  <PrivateKycDocField
                     label="Birth Certificate Image"
-                    value={formData.birthCertificateUrl}
-                    onChange={(url) => setFormData((prev) => ({ ...prev, birthCertificateUrl: url }))}
-                    storagePath={`users/${targetUser.uid}/nid`}
-                    theme="light"
-                    size="sm"
-                    aspect="wide"
-                    captureMode="environment"
-                    disabled={!isSuperAdmin}
-                    allowUrlFallback={isSuperAdmin}
                     placeholderText="No Birth Cert"
+                    kind="birth_certificate"
+                    src={formData.birthCertificateUrl || privateDocPreviews.birthCertificate}
+                    loading={privateDocStates.birthCertificate.loading}
+                    error={privateDocStates.birthCertificate.error}
+                    disabled={!isSuperAdmin}
+                    onUploaded={(imageId, previewUrl) => {
+                      setPrivateDocPreviews((p) => ({ ...p, birthCertificate: previewUrl }));
+                      setPrivateDocStates((s) => ({ ...s, birthCertificate: { loading: false, error: false } }));
+                      setFormData((prev) => ({
+                        ...prev,
+                        birthCertificateUrl: '',
+                        birthCertificateImageId: imageId,
+                      }));
+                    }}
+                    onRemove={() => {
+                      setPrivateDocPreviews((p) => ({ ...p, birthCertificate: '' }));
+                      setPrivateDocStates((s) => ({ ...s, birthCertificate: { loading: false, error: false } }));
+                      setFormData((prev) => ({
+                        ...prev,
+                        birthCertificateUrl: '',
+                        birthCertificateImageId: '',
+                      }));
+                    }}
                   />
                 ) : (
                   <>
-                    <ImageUploadField
+                    <PrivateKycDocField
                       label="NID Front Image"
-                      value={formData.nidFrontUrl}
-                      onChange={(url) => setFormData((prev) => ({ ...prev, nidFrontUrl: url, nidUrl: url }))}
-                      storagePath={`users/${targetUser.uid}/nid`}
-                      theme="light"
-                      size="sm"
-                      aspect="wide"
-                      captureMode="environment"
-                      disabled={!isSuperAdmin}
-                      allowUrlFallback={isSuperAdmin}
                       placeholderText="No NID Front"
-                    />
-                    <ImageUploadField
-                      label="NID Back Image"
-                      value={formData.nidBackUrl}
-                      onChange={(url) => setFormData((prev) => ({ ...prev, nidBackUrl: url }))}
-                      storagePath={`users/${targetUser.uid}/nid`}
-                      theme="light"
-                      size="sm"
-                      aspect="wide"
-                      captureMode="environment"
+                      kind="nid_front"
+                      src={formData.nidFrontUrl || privateDocPreviews.nidFront}
+                      loading={privateDocStates.nidFront.loading}
+                      error={privateDocStates.nidFront.error}
                       disabled={!isSuperAdmin}
-                      allowUrlFallback={isSuperAdmin}
+                      onUploaded={(imageId, previewUrl) => {
+                        setPrivateDocPreviews((p) => ({ ...p, nidFront: previewUrl }));
+                        setPrivateDocStates((s) => ({ ...s, nidFront: { loading: false, error: false } }));
+                        setFormData((prev) => ({
+                          ...prev,
+                          nidFrontUrl: '',
+                          nidUrl: '',
+                          nidFrontImageId: imageId,
+                        }));
+                      }}
+                      onRemove={() => {
+                        setPrivateDocPreviews((p) => ({ ...p, nidFront: '' }));
+                        setPrivateDocStates((s) => ({ ...s, nidFront: { loading: false, error: false } }));
+                        setFormData((prev) => ({
+                          ...prev,
+                          nidFrontUrl: '',
+                          nidUrl: '',
+                          nidFrontImageId: '',
+                        }));
+                      }}
+                    />
+                    <PrivateKycDocField
+                      label="NID Back Image"
                       placeholderText="No NID Back"
+                      kind="nid_back"
+                      src={formData.nidBackUrl || privateDocPreviews.nidBack}
+                      loading={privateDocStates.nidBack.loading}
+                      error={privateDocStates.nidBack.error}
+                      disabled={!isSuperAdmin}
+                      onUploaded={(imageId, previewUrl) => {
+                        setPrivateDocPreviews((p) => ({ ...p, nidBack: previewUrl }));
+                        setPrivateDocStates((s) => ({ ...s, nidBack: { loading: false, error: false } }));
+                        setFormData((prev) => ({
+                          ...prev,
+                          nidBackUrl: '',
+                          nidBackImageId: imageId,
+                        }));
+                      }}
+                      onRemove={() => {
+                        setPrivateDocPreviews((p) => ({ ...p, nidBack: '' }));
+                        setPrivateDocStates((s) => ({ ...s, nidBack: { loading: false, error: false } }));
+                        setFormData((prev) => ({
+                          ...prev,
+                          nidBackUrl: '',
+                          nidBackImageId: '',
+                        }));
+                      }}
                     />
                   </>
                 )}

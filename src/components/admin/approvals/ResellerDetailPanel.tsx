@@ -27,6 +27,7 @@ import {
 import { db } from '../../../lib/firebase';
 import { formatResellerId } from '../../../lib/resellerIdHelper';
 import { UserProfile } from '../../../types';
+import { useResolvedPrivateImage } from '../../common/PrivateImage';
 import {
   buildWhatsAppHref,
   collectPayoutMethods,
@@ -80,6 +81,71 @@ interface SectionShellProps {
   onToggle: (id: string) => void;
   children: React.ReactNode;
 }
+
+interface DocumentSlotItem {
+  key: string;
+  label: string;
+  imageId?: string;
+  url?: string;
+}
+
+const DocumentSlotCard: React.FC<{
+  slot: DocumentSlotItem;
+  fullName?: string;
+  onOpenImage: (url: string, title: string) => void;
+}> = ({ slot, fullName, onOpenImage }) => {
+  const hasRef = Boolean((slot.imageId || '').trim() || (slot.url || '').trim());
+  const { src, loading, error } = useResolvedPrivateImage(slot.imageId, slot.url);
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden flex flex-col">
+      <div className="px-2.5 py-1.5 border-b border-slate-200/70 flex items-center justify-between gap-1 bg-white">
+        <span className="text-[11.5px] font-bold text-[#04203F] truncate">
+          {slot.label}
+        </span>
+        {!hasRef && (
+          <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold whitespace-nowrap shrink-0">
+            Not provided
+          </span>
+        )}
+      </div>
+
+      {!hasRef ? (
+        <div className="aspect-[4/3] w-full flex flex-col items-center justify-center p-3 text-center bg-rose-50/30">
+          <FileText className="w-5 h-5 text-rose-300 mb-1" />
+          <span className="text-[11px] font-semibold text-rose-600">Not provided</span>
+        </div>
+      ) : loading ? (
+        <div
+          className="aspect-[4/3] w-full bg-slate-200 animate-pulse"
+          aria-label={`Loading ${slot.label}`}
+        />
+      ) : error || !src ? (
+        <div className="aspect-[4/3] w-full flex flex-col items-center justify-center p-3 text-center bg-slate-100 text-slate-400">
+          <FileText className="w-5 h-5 text-slate-300 mb-1" />
+          <span className="text-[11px] font-medium">Image not available</span>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onOpenImage(src, `${fullName || 'Reseller'} — ${slot.label}`)}
+          className="relative aspect-[4/3] w-full bg-slate-100 group cursor-pointer overflow-hidden"
+        >
+          <img
+            src={src}
+            alt={slot.label}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+          />
+          <span className="absolute bottom-1.5 right-1.5 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[10.5px] font-semibold inline-flex items-center gap-1 opacity-90 group-hover:opacity-100">
+            <ZoomIn className="w-3 h-3" />
+            <span>View</span>
+          </span>
+        </button>
+      )}
+    </div>
+  );
+};
 
 const SectionShell: React.FC<SectionShellProps> = ({
   id,
@@ -323,18 +389,25 @@ export const ResellerDetailPanel: React.FC<ResellerDetailPanelProps> = ({
     new Set([primaryShopPhoto, ...extraShopPhotos].filter(Boolean))
   );
 
-  const documentSlots = [
+  const documentSlots: DocumentSlotItem[] = [
     { key: 'profile', label: 'Profile Photo', url: user.profilePhotoUrl || user.shopLogoUrl || '' },
     { key: 'shop', label: 'Shop Photo', url: user.shopPhotoUrl || '' },
     {
       key: 'nidFront',
       label: 'NID Front',
+      imageId: user.nidFrontImageId,
       url: user.nidFrontUrl || (user.documentType !== 'birth_certificate' ? user.nidUrl || '' : ''),
     },
-    { key: 'nidBack', label: 'NID Back', url: user.nidBackUrl || '' },
+    {
+      key: 'nidBack',
+      label: 'NID Back',
+      imageId: user.nidBackImageId,
+      url: user.nidBackUrl || '',
+    },
     {
       key: 'birthCert',
       label: 'Birth Certificate',
+      imageId: user.birthCertificateImageId,
       url:
         user.birthCertificateUrl ||
         (user.documentType === 'birth_certificate' ? user.nidUrl || '' : ''),
@@ -876,51 +949,18 @@ export const ResellerDetailPanel: React.FC<ResellerDetailPanelProps> = ({
           id="documents"
           title="7. Documents and photos"
           icon={Camera}
-          summary={`${documentSlots.filter((d) => Boolean(d.url)).length}/${documentSlots.length} provided`}
+          summary={`${documentSlots.filter((d) => Boolean(d.imageId || d.url)).length}/${documentSlots.length} provided`}
           isOpen={openSections.documents}
           onToggle={toggleSection}
         >
           <div className="p-3.5 grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-3 gap-2.5">
             {documentSlots.map((slot) => (
-              <div
+              <DocumentSlotCard
                 key={slot.key}
-                className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden flex flex-col"
-              >
-                <div className="px-2.5 py-1.5 border-b border-slate-200/70 flex items-center justify-between gap-1 bg-white">
-                  <span className="text-[11.5px] font-bold text-[#04203F] truncate">
-                    {slot.label}
-                  </span>
-                  {!slot.url && (
-                    <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-bold whitespace-nowrap shrink-0">
-                      Not provided
-                    </span>
-                  )}
-                </div>
-
-                {slot.url ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenImage(slot.url, `${user.fullName} — ${slot.label}`)}
-                    className="relative aspect-[4/3] w-full bg-slate-100 group cursor-pointer overflow-hidden"
-                  >
-                    <img
-                      src={slot.url}
-                      alt={slot.label}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                    />
-                    <span className="absolute bottom-1.5 right-1.5 px-2 py-1 rounded-md bg-slate-900/75 text-white text-[10.5px] font-semibold inline-flex items-center gap-1 opacity-90 group-hover:opacity-100">
-                      <ZoomIn className="w-3 h-3" />
-                      <span>View</span>
-                    </span>
-                  </button>
-                ) : (
-                  <div className="aspect-[4/3] w-full flex flex-col items-center justify-center p-3 text-center bg-rose-50/30">
-                    <FileText className="w-5 h-5 text-rose-300 mb-1" />
-                    <span className="text-[11px] font-semibold text-rose-600">Not provided</span>
-                  </div>
-                )}
-              </div>
+                slot={slot}
+                fullName={user.fullName}
+                onOpenImage={onOpenImage}
+              />
             ))}
           </div>
         </SectionShell>

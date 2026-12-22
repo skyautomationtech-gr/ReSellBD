@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
 import {
   AlertCircle,
   ArrowUpRight,
@@ -32,7 +31,8 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { db, functions } from '../../lib/firebase';
+import { auth, db } from '../../lib/firebase';
+import { getApiBaseUrl } from '../../lib/emailOtpService';
 import {
   NotificationSoundId,
   UserNotificationPrefs,
@@ -497,30 +497,64 @@ export const NotificationSettingsSection: React.FC<NotificationSettingsSectionPr
         try {
           new Notification(previewTitle, {
             body: displayBody,
-            icon: '/favicon.ico',
+            icon: '/favicon.png',
           });
         } catch {}
       }
 
-      // Call existing Firebase Cloud Function callable
+      // Send test push via authenticated server route
       try {
-        const sendTestFn = httpsCallable<
-          { title?: string; body?: string },
-          { success: boolean; count?: number; reason?: string; message?: string }
-        >(functions, 'sendTestPushNotification');
-        const res = await sendTestFn({
-          title: previewTitle,
-          body: fullBody,
-        });
-        if (res.data?.success) {
+        const currentUser = auth.currentUser;
+        if (!currentUser) {
+          showToast('Please sign in again to send a test notification.', 'error');
+          return;
+        }
+
+        const sendOnce = async (forceRefresh: boolean): Promise<Response> => {
+          const idToken = await currentUser.getIdToken(forceRefresh);
+          return fetch(`${getApiBaseUrl()}/api/notifications/test`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`,
+            },
+            credentials: 'same-origin',
+            body: JSON.stringify({
+              title: previewTitle,
+              body: fullBody,
+            }),
+          });
+        };
+
+        let resp = await sendOnce(false);
+        if (resp.status === 401) {
+          resp = await sendOnce(true);
+        }
+
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok && data?.ok) {
+          const sentCount = Number(data.sent || 0);
           showToast(
-            `Test push sent to ${res.data.count || 1} device(s)!`,
-            'success'
+            data.message || `Test notification sent to ${sentCount} device(s).`,
+            sentCount > 0 ? 'success' : 'info'
           );
           return;
         }
-      } catch (callableErr) {
-        console.debug('sendTestPushNotification fallback to local preview:', callableErr);
+
+        if (data?.code === 'no_token') {
+          showToast(
+            data.message || 'No device is registered for notifications yet.',
+            'info'
+          );
+          return;
+        }
+
+        if (data?.message) {
+          showToast(data.message, 'error');
+          return;
+        }
+      } catch (apiErr) {
+        console.debug('Test notification request fallback to local preview:', apiErr);
       }
 
       const activeSoundName =

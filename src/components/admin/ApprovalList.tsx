@@ -26,6 +26,55 @@ import { formatResellerId } from '../../lib/resellerIdHelper';
 import { CHANGE_REQUEST_FIELD_LABELS, reviewChangeRequestCall } from '../../lib/lockedFieldsService';
 import { ChangeRequest, ChangeRequestFieldKey, PayoutChangeRequest, UserProfile } from '../../types';
 import { ResellerRegistrationsView } from './approvals/ResellerRegistrationsView';
+import { useResolvedPrivateImage } from '../common/PrivateImage';
+
+interface ChangeRequestDocItem {
+  label: string;
+  imageId?: string;
+  url?: string;
+}
+
+const ChangeRequestDocThumb: React.FC<{
+  img: ChangeRequestDocItem;
+  onZoom: (resolvedUrl: string) => void;
+}> = ({ img, onZoom }) => {
+  const { src, loading, error } = useResolvedPrivateImage(img.imageId, img.url);
+
+  if (loading) {
+    return (
+      <div className="rounded-xl border border-slate-200 bg-slate-100 flex items-center gap-2 pr-2.5">
+        <div className="w-11 h-11 bg-slate-200 animate-pulse" />
+        <span className="text-[10.5px] font-bold text-slate-500">{img.label}</span>
+      </div>
+    );
+  }
+
+  if (error || !src) {
+    return (
+      <div className="rounded-xl border border-slate-200 bg-slate-100 flex items-center gap-2 px-2.5 py-2 text-[10.5px] font-medium text-slate-400">
+        <span>{img.label}: Image not available</span>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onZoom(src)}
+      className="group relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 flex items-center gap-2 pr-2.5 cursor-pointer hover:border-[#0E9AA7]"
+    >
+      <img
+        src={src}
+        alt={img.label}
+        className="w-11 h-11 object-cover"
+      />
+      <span className="text-[10.5px] font-bold text-slate-700 flex items-center gap-1">
+        <span>{img.label}</span>
+        <ExternalLink className="w-3 h-3 text-[#0E9AA7]" />
+      </span>
+    </button>
+  );
+};
 
 interface ApprovalListProps {
   user?: UserProfile;
@@ -47,6 +96,7 @@ interface UnifiedChangeRequestItem {
   requestedData: Record<string, any>;
   reason: string;
   proofUrl?: string;
+  proofImageId?: string;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled';
   decisionNote?: string | null;
   decidedBy?: string | null;
@@ -134,6 +184,7 @@ export const ApprovalList: React.FC<ApprovalListProps> = ({ user: currentUser })
           requestedData: data.requestedData || {},
           reason: data.reason || '',
           proofUrl: data.newDocumentUrl || data.proofUrl,
+          proofImageId: (data as any).proofImageId || (data as any).newDocumentImageId,
           status: data.status || 'pending',
           decisionNote: data.decisionNote || data.rejectionReason || data.adminNote || null,
           decidedBy: data.decidedBy || data.reviewedByName || null,
@@ -539,14 +590,42 @@ export const ApprovalList: React.FC<ApprovalListProps> = ({ user: currentUser })
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredChanges.map((item) => {
                 const reqData = item.requestedData || {};
-                const docImages = [
-                  reqData.nidFrontUrl ? { label: 'NID Front', url: reqData.nidFrontUrl } : null,
-                  reqData.nidBackUrl ? { label: 'NID Back', url: reqData.nidBackUrl } : null,
-                  reqData.birthCertificateUrl ? { label: 'Birth Cert', url: reqData.birthCertificateUrl } : null,
-                  item.proofUrl ? { label: 'Proof Photo', url: item.proofUrl } : null,
-                ].filter(
-                  (img, idx, arr): img is { label: string; url: string } =>
-                    Boolean(img) && arr.findIndex((x) => x?.url === img?.url) === idx
+                const rawDocImages: Array<ChangeRequestDocItem | null> = [
+                  reqData.nidFrontImageId || reqData.nidFrontUrl
+                    ? {
+                        label: 'NID Front',
+                        imageId: reqData.nidFrontImageId,
+                        url: reqData.nidFrontUrl,
+                      }
+                    : null,
+                  reqData.nidBackImageId || reqData.nidBackUrl
+                    ? {
+                        label: 'NID Back',
+                        imageId: reqData.nidBackImageId,
+                        url: reqData.nidBackUrl,
+                      }
+                    : null,
+                  reqData.birthCertificateImageId || reqData.birthCertificateUrl
+                    ? {
+                        label: 'Birth Cert',
+                        imageId: reqData.birthCertificateImageId,
+                        url: reqData.birthCertificateUrl,
+                      }
+                    : null,
+                  item.proofImageId || item.proofUrl
+                    ? { label: 'Proof Photo', imageId: item.proofImageId, url: item.proofUrl }
+                    : null,
+                ];
+                const docImages = rawDocImages.filter(
+                  (img, idx, arr): img is ChangeRequestDocItem => {
+                    if (!img) return false;
+                    const key = `${img.imageId || ''}::${img.url || ''}`;
+                    return (
+                      arr.findIndex(
+                        (x) => x && `${x.imageId || ''}::${x.url || ''}` === key
+                      ) === idx
+                    );
+                  }
                 );
 
                 return (
@@ -634,25 +713,14 @@ export const ApprovalList: React.FC<ApprovalListProps> = ({ user: currentUser })
                       {docImages.length > 0 && (
                         <div className="flex flex-wrap gap-2">
                           {docImages.map((img) => (
-                            <button
-                              key={`${img.label}_${img.url}`}
-                              type="button"
-                              onClick={() => {
+                            <ChangeRequestDocThumb
+                              key={`${img.label}_${img.imageId || img.url || ''}`}
+                              img={img}
+                              onZoom={(resolvedUrl) => {
                                 setZoomScale(1);
-                                setLightboxUrl(img.url);
+                                setLightboxUrl(resolvedUrl);
                               }}
-                              className="group relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 flex items-center gap-2 pr-2.5 cursor-pointer hover:border-[#0E9AA7]"
-                            >
-                              <img
-                                src={img.url}
-                                alt={img.label}
-                                className="w-11 h-11 object-cover"
-                              />
-                              <span className="text-[10.5px] font-bold text-slate-700 flex items-center gap-1">
-                                <span>{img.label}</span>
-                                <ExternalLink className="w-3 h-3 text-[#0E9AA7]" />
-                              </span>
-                            </button>
+                            />
                           ))}
                         </div>
                       )}

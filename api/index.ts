@@ -27,6 +27,13 @@ import {
   handleSetResellerTemporaryPassword,
   handleRemovePlainPasswords,
 } from './_lib/resellerAdminHandlers.js';
+import {
+  handleLogoutDevice,
+  handleLogoutAllDevices,
+  handleSendTestPushNotification,
+  handleUpdateShopName,
+  handleMigrateShopNames,
+} from './_lib/deviceHandlers.js';
 import { getAdminDb } from './_lib/adminApp.js';
 import {
   applyCors,
@@ -126,6 +133,15 @@ app.post('/api/admin/reseller/send-password-reset', handleSendResellerPasswordRe
 app.post('/api/admin/reseller/set-temporary-password', handleSetResellerTemporaryPassword);
 app.post('/api/admin/reseller/remove-plain-passwords', handleRemovePlainPasswords);
 
+// ==========================================
+// 0D. DEVICE LOGOUT, TEST PUSH & SHOP-NAME ROUTES
+// ==========================================
+app.post('/api/device/logout-device', handleLogoutDevice);
+app.post('/api/device/logout-all', handleLogoutAllDevices);
+app.post('/api/notifications/test', handleSendTestPushNotification);
+app.post('/api/shop-name/update', handleUpdateShopName);
+app.post('/api/shop-name/migrate', handleMigrateShopNames);
+
 app.post(['/api/reseller-status-email', '/api/reseller/status-email'], async (req, res) => {
   await handleResellerStatusEmailRequest(req, res);
 });
@@ -177,80 +193,6 @@ app.post('/api/check-shop-name', async (req, res) => {
       available: false,
       error: 'Could not verify the shop name right now. Please try again.',
     });
-  }
-});
-
-// Security Session Revocation & Device Logout Parity Routes (Vercel Free Plan)
-app.post(['/api/auth-revoke-tokens', '/api/auth/revoke-tokens'], async (req, res) => {
-  try {
-    const { uid, deviceId } = req.body || {};
-    if (!uid) {
-      return res.status(400).json({ error: 'User UID is required' });
-    }
-    if (deviceId) {
-      return res.json({
-        success: true,
-        message: `Device session ${deviceId} signed out successfully.`,
-        deviceId,
-        revokedAt: new Date().toISOString(),
-      });
-    }
-    return res.json({
-      success: true,
-      message: 'All device refresh tokens revoked successfully.',
-      revokedAt: new Date().toISOString(),
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to revoke user tokens' });
-  }
-});
-
-app.post(['/api/auth-logout-device', '/api/auth/logout-device'], async (req, res) => {
-  try {
-    const { uid, deviceId } = req.body || {};
-    if (!uid || !deviceId) {
-      return res.status(400).json({ error: 'User UID and deviceId are required' });
-    }
-    return res.json({
-      success: true,
-      message: `Device ${deviceId} signed out successfully.`,
-      deviceId,
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to logout device' });
-  }
-});
-
-app.post(['/api/auth-logout-all-devices', '/api/auth/logout-all-devices'], async (req, res) => {
-  try {
-    const { uid } = req.body || {};
-    if (!uid) {
-      return res.status(400).json({ error: 'User UID is required' });
-    }
-    return res.json({
-      success: true,
-      message: 'All device refresh tokens revoked and sessions invalidated.',
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to logout all devices' });
-  }
-});
-
-app.post(['/api/notifications-test', '/api/notifications/test'], async (req, res) => {
-  try {
-    const { userId } = req.body || {};
-    if (!userId) {
-      return res.status(400).json({ error: 'User ID is required' });
-    }
-    return res.json({
-      success: true,
-      message: 'Test notification triggered successfully',
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to dispatch test notification' });
   }
 });
 

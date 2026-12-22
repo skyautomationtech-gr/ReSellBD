@@ -3,6 +3,7 @@ import { collection, doc, getDoc, getDocs, query, where, runTransaction, serverT
 import { db } from '../../lib/firebase';
 import { UserProfile, WithdrawalPaymentMethod } from '../../types';
 import { logAuditAction } from '../../lib/auditLogger';
+import { getPrivateImage, saveCompressedImage } from '../../lib/privateImageService';
 import { 
   ArrowUpRight, CheckCircle2, AlertTriangle, Loader2, Copy, Check,
   Paperclip, X, Smartphone, Building2, Info, ArrowLeft, ShieldCheck
@@ -50,7 +51,8 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
   const [accountDetails, setAccountDetails] = useState<string>(initialAccountNum);
   const [accountHolderName, setAccountHolderName] = useState<string>(user.accountHolderName || user.fullName || '');
   const [bankName, setBankName] = useState<string>(user.bankName || '');
-  const [proofFile, setProofFile] = useState<{ name: string; url: string; type: string } | null>(null);
+  const [proofFile, setProofFile] = useState<{ name: string; imageId: string; url: string; type: string } | null>(null);
+  const [uploadingProof, setUploadingProof] = useState(false);
 
   // Step 1: Input, Step 2: Confirm
   const [step, setStep] = useState<'input' | 'confirm'>('input');
@@ -122,22 +124,22 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
     setAccountDetails(autoNum);
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      setError('Proof file size must be under 5MB.');
-      return;
+    setError('');
+    setUploadingProof(true);
+    try {
+      const imageId = await saveCompressedImage(file, { kind: 'withdrawal_proof' });
+      const previewUrl = await getPrivateImage(imageId);
+      setProofFile({ name: file.name, imageId, url: previewUrl, type: file.type });
+    } catch (err: any) {
+      setError(err?.message || 'Failed to upload proof image. Please try another photo.');
+    } finally {
+      setUploadingProof(false);
     }
-
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      if (evt.target?.result) {
-        setProofFile({ name: file.name, url: evt.target.result as string, type: file.type });
-      }
-    };
-    reader.readAsDataURL(file);
   };
 
   const validateInputs = (): boolean => {
@@ -235,7 +237,8 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
           accountDetails: accountDetails.trim(),
           accountHolderName: paymentMethod === 'Bank Transfer' ? accountHolderName.trim() : null,
           bankName: paymentMethod === 'Bank Transfer' ? bankName.trim() : null,
-          proofUrl: proofFile ? proofFile.url : null,
+          proofImageId: proofFile ? proofFile.imageId : null,
+          proofUrl: null,
           status: 'pending',
           requestedAt: serverTimestamp(),
           processedAt: null,
@@ -513,6 +516,56 @@ export const WithdrawalRequestForm: React.FC<WithdrawalRequestFormProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Supporting Proof (Optional, stored in privateImages) */}
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-bold text-slate-600 uppercase">
+                Supporting Proof <span className="text-slate-400 font-normal">(Optional, Photo up to 30 MB)</span>
+              </label>
+              {proofFile ? (
+                <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <img
+                      src={proofFile.url}
+                      alt="Withdrawal proof preview"
+                      className="w-9 h-9 rounded-lg object-cover border border-slate-200 shrink-0"
+                    />
+                    <span className="text-[11px] font-semibold text-slate-700 truncate">
+                      {proofFile.name}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setProofFile(null)}
+                    className="p-1 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer shrink-0"
+                    aria-label="Remove proof image"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <label className="flex items-center justify-center gap-2 px-3 py-2.5 border border-dashed border-slate-300 hover:border-[#0E9AA7] bg-slate-50 hover:bg-teal-50/40 rounded-xl cursor-pointer transition-colors text-[11px] font-semibold text-slate-600">
+                  {uploadingProof ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0E9AA7]" />
+                      <span>Compressing & saving proof...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Paperclip className="w-3.5 h-3.5 text-[#0E9AA7]" />
+                      <span>Attach proof photo (JPEG, PNG, WEBP)</span>
+                    </>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleFileChange}
+                    disabled={uploadingProof}
+                    className="hidden"
+                  />
+                </label>
+              )}
+            </div>
 
             {/* Bottom Actions */}
             <div className="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">

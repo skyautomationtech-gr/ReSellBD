@@ -140,6 +140,9 @@ export interface UserProfile {
   nidFrontUrl?: string;
   nidBackUrl?: string;
   birthCertificateUrl?: string;
+  nidFrontImageId?: string;
+  nidBackImageId?: string;
+  birthCertificateImageId?: string;
   birthCertificateNumber?: string;
   facebookPage?: string;
   tiktokUrl?: string;
@@ -725,6 +728,7 @@ export interface WithdrawalRequest {
   accountHolderName?: string | null;
   bankName?: string | null;
   proofUrl?: string | null;
+  proofImageId?: string | null;
   status: WithdrawalStatus;
   requestedAt: any;
   processedAt?: any | null;

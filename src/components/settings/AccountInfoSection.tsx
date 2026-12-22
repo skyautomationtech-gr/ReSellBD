@@ -20,6 +20,7 @@ import { PageHeader } from '../common/PageHeader';
 interface AccountInfoSectionProps {
   user: UserProfile;
   canAccessFullApp?: boolean;
+  hideHeader?: boolean;
   onRefreshUser?: () => void;
   onBack?: () => void;
   initialPolicyKey?: string | null;
@@ -211,6 +212,7 @@ const SEED_FAQS: Omit<FAQItem, 'id'>[] = [
 export const AccountInfoSection: React.FC<AccountInfoSectionProps> = ({
   user,
   canAccessFullApp = true,
+  hideHeader = false,
   onRefreshUser,
   onBack,
   initialPolicyKey = null,
@@ -491,43 +493,60 @@ export const AccountInfoSection: React.FC<AccountInfoSectionProps> = ({
     const displayedContent = isBn ? activePolicyDoc.contentBn : activePolicyDoc.contentEn;
     const displayedTitle = isBn && activePolicyDoc.titleBn ? activePolicyDoc.titleBn : activePolicyDoc.title;
 
+    const languageToggle = activePolicyDoc.contentBn ? (
+      <div className="bg-slate-100 p-0.5 rounded-xl flex items-center border border-slate-200/80">
+        <button
+          type="button"
+          onClick={() => setLanguage('en')}
+          className={`h-[26px] px-2 rounded-lg text-[10px] font-bold transition-all ${
+            language === 'en' ? 'bg-white text-[#04203F] shadow-xs' : 'text-slate-500'
+          }`}
+        >
+          English
+        </button>
+        <button
+          type="button"
+          onClick={() => setLanguage('bn')}
+          className={`h-[26px] px-2 rounded-lg text-[10px] font-bold transition-all ${
+            language === 'bn' ? 'bg-white text-[#04203F] shadow-xs' : 'text-slate-500'
+          }`}
+        >
+          বাংলা
+        </button>
+      </div>
+    ) : undefined;
+
     return (
       <div className="space-y-3.5">
         {/* Top Reading Navigation Header */}
-        <PageHeader
-          title={displayedTitle}
-          subtitle={`Version ${activePolicyDoc.version || '1.0'} · Last updated ${formatDate(activePolicyDoc.updatedAt)}`}
-          onBack={() => {
-            triggerHaptic('light');
-            setActivePolicyKey(null);
-          }}
-          backTitle="All Policies"
-          rightAction={
-            activePolicyDoc.contentBn ? (
-              <div className="bg-slate-100 p-0.5 rounded-xl flex items-center border border-slate-200/80">
-                <button
-                  type="button"
-                  onClick={() => setLanguage('en')}
-                  className={`h-[26px] px-2 rounded-lg text-[10px] font-bold transition-all ${
-                    language === 'en' ? 'bg-white text-[#04203F] shadow-xs' : 'text-slate-500'
-                  }`}
-                >
-                  English
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLanguage('bn')}
-                  className={`h-[26px] px-2 rounded-lg text-[10px] font-bold transition-all ${
-                    language === 'bn' ? 'bg-white text-[#04203F] shadow-xs' : 'text-slate-500'
-                  }`}
-                >
-                  বাংলা
-                </button>
-              </div>
-            ) : undefined
-          }
-          sticky={false}
-        />
+        {!hideHeader ? (
+          <PageHeader
+            title={displayedTitle}
+            subtitle={`Version ${activePolicyDoc.version || '1.0'} · Last updated ${formatDate(activePolicyDoc.updatedAt)}`}
+            onBack={() => {
+              triggerHaptic('light');
+              setActivePolicyKey(null);
+            }}
+            backTitle="All Policies"
+            rightAction={languageToggle}
+            sticky={false}
+          />
+        ) : (
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('light');
+                setActivePolicyKey(null);
+              }}
+              className="h-[36px] px-3 rounded-[12px] bg-white/85 hover:bg-white text-[#04203F] border border-slate-200/80 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>All Policies</span>
+            </button>
+            {languageToggle}
+          </div>
+        )}
 
         {/* Policy Header Card */}
         <div className={`${DT.settingsGroupCard} p-3.5 space-y-1.5`}>

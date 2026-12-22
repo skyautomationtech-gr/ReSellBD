@@ -272,7 +272,13 @@ export const AccountProfileSection: React.FC<AccountProfileSectionProps> = ({
 
   // Documents state helper
   const hasDocuments = Boolean(
-    profile.nidFrontUrl || profile.nidNumber || profile.birthCertificateUrl || profile.documentType
+    profile.nidFrontImageId ||
+      profile.nidBackImageId ||
+      profile.birthCertificateImageId ||
+      profile.nidFrontUrl ||
+      profile.nidNumber ||
+      profile.birthCertificateUrl ||
+      profile.documentType
   );
 
   return (

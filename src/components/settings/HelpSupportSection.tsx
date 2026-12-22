@@ -19,6 +19,7 @@ import { PageHeader } from '../common/PageHeader';
 interface HelpSupportSectionProps {
   user: UserProfile;
   canAccessFullApp?: boolean;
+  hideHeader?: boolean;
   onOpenLockedModal?: (featureName?: string) => void;
   onRefreshUser?: () => void;
   onBack?: () => void;
@@ -34,6 +35,7 @@ const STATUS_CHIPS: Record<string, { label: string; bg: string; text: string; bo
 export const HelpSupportSection: React.FC<HelpSupportSectionProps> = ({
   user,
   canAccessFullApp = true,
+  hideHeader = false,
   onOpenLockedModal,
   onRefreshUser,
   onBack,
@@ -151,13 +153,26 @@ export const HelpSupportSection: React.FC<HelpSupportSectionProps> = ({
   if (viewingSupportSystem) {
     return (
       <div className="space-y-3">
-        <PageHeader
-          title="Helpdesk Tickets"
-          subtitle="Track & reply to your support tickets"
-          onBack={() => setViewingSupportSystem(false)}
-          backTitle="Back to Support Menu"
-          sticky={false}
-        />
+        {!hideHeader ? (
+          <PageHeader
+            title="Helpdesk Tickets"
+            subtitle="Track & reply to your support tickets"
+            onBack={() => setViewingSupportSystem(false)}
+            backTitle="Back to Support Menu"
+            sticky={false}
+          />
+        ) : (
+          <div className="flex items-center">
+            <button
+              type="button"
+              onClick={() => setViewingSupportSystem(false)}
+              className="h-[36px] px-3 rounded-[12px] bg-white/85 hover:bg-white text-[#04203F] border border-slate-200/80 text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back to Support Menu</span>
+            </button>
+          </div>
+        )}
         <SupportSystem user={user} initialTab="tickets" />
       </div>
     );

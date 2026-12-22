@@ -65,6 +65,7 @@ export interface SubmitChangeRequestInput {
   oldValueMasked?: string;
   newValue?: string;
   newDocumentUrl?: string;
+  newDocumentImageId?: string;
   currentValueSummary: string;
   requestedValueSummary: string;
   currentData?: Record<string, any>;
@@ -77,6 +78,7 @@ export interface SubmitChangeRequestInput {
   };
   reason: string;
   proofUrl?: string;
+  proofImageId?: string;
 }
 
 export function generateChangeRequestId(): string {
@@ -115,11 +117,13 @@ export function getMaskedCurrentValueForField(
     case 'nid':
       return user.nidNumber ? maskSensitiveValue(user.nidNumber) : 'Not on file';
     case 'nid_image':
-      return user.nidFrontUrl || user.nidUrl ? 'Verified NID image on file' : 'No NID photo on file';
+      return user.nidFrontImageId || user.nidFrontUrl || user.nidUrl
+        ? 'Verified NID image on file'
+        : 'No NID photo on file';
     case 'birth_certificate':
       return user.birthCertificateNumber
         ? maskSensitiveValue(user.birthCertificateNumber)
-        : user.birthCertificateUrl
+        : user.birthCertificateImageId || user.birthCertificateUrl
         ? 'Verified Birth Certificate on file'
         : 'Not on file';
     case 'payout': {
@@ -548,6 +552,13 @@ export async function submitLockedChangeRequest(
     input.requestedData?.birthCertificateUrl ||
     input.proofUrl ||
     '';
+  const newDocumentImageId =
+    input.newDocumentImageId ||
+    input.requestedData?.nidFrontImageId ||
+    input.requestedData?.birthCertificateImageId ||
+    input.proofImageId ||
+    '';
+  const proofImageId = input.proofImageId || newDocumentImageId || '';
 
   const payload = {
     requestId,
@@ -564,6 +575,7 @@ export async function submitLockedChangeRequest(
     oldValueMasked,
     newValue,
     newDocumentUrl,
+    ...(newDocumentImageId ? { newDocumentImageId } : {}),
     currentValueSummary: input.currentValueSummary,
     requestedValueSummary: input.requestedValueSummary,
     currentData: input.currentData || {},
@@ -571,6 +583,7 @@ export async function submitLockedChangeRequest(
     ...(input.requestedPayoutEntry ? { requestedPayoutEntry: input.requestedPayoutEntry } : {}),
     reason: input.reason.trim(),
     proofUrl: input.proofUrl || newDocumentUrl || '',
+    ...(proofImageId ? { proofImageId } : {}),
     status: 'pending',
     decidedAt: null,
     decidedBy: null,

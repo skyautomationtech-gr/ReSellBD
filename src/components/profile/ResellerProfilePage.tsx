@@ -452,8 +452,10 @@ export const ResellerProfilePage: React.FC<ResellerProfilePageProps> = ({ user }
             </div>
             <p className="text-[11px] font-mono text-slate-600 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200">
               {user.documentType === 'birth_certificate'
-                ? user.birthCertificateNumber || (user.birthCertificateUrl ? 'Submitted' : 'Not set')
-                : user.nidNumber || (user.nidFrontUrl ? 'Submitted' : 'Not set')}
+                ? user.birthCertificateNumber ||
+                  (user.birthCertificateImageId || user.birthCertificateUrl ? 'Submitted' : 'Not set')
+                : user.nidNumber ||
+                  (user.nidFrontImageId || user.nidFrontUrl ? 'Submitted' : 'Not set')}
             </p>
 
             <div className="flex items-center justify-between pt-1">

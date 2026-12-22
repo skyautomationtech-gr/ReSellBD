@@ -59,6 +59,62 @@ import {
 } from '../approvals/resellerApprovalUtils';
 import { getStatusChipClasses } from '../approvals/ResellerDetailPanel';
 import { UserProfile } from '../../../types';
+import { useResolvedPrivateImage } from '../../common/PrivateImage';
+
+interface DrawerDocItem {
+  label: string;
+  imageId?: string;
+  url?: string;
+}
+
+const DrawerDocThumbCard: React.FC<{
+  img: DrawerDocItem;
+  onOpenLightbox: (url: string, title: string) => void;
+}> = ({ img, onOpenLightbox }) => {
+  const { src, loading, error } = useResolvedPrivateImage(img.imageId, img.url);
+
+  if (loading) {
+    return (
+      <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50">
+        <div className="w-full h-24 bg-slate-200 animate-pulse" aria-label={`Loading ${img.label}`} />
+        <div className="px-2 py-1 bg-white/95 border-t border-slate-100 text-[11px] font-semibold text-slate-700 truncate">
+          {img.label}
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !src) {
+    return (
+      <div className="rounded-xl border border-slate-200 overflow-hidden bg-slate-50">
+        <div className="w-full h-24 flex items-center justify-center bg-slate-100 text-[11px] font-medium text-slate-400">
+          Image not available
+        </div>
+        <div className="px-2 py-1 bg-white/95 border-t border-slate-100 text-[11px] font-semibold text-slate-700 truncate">
+          {img.label}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onOpenLightbox(src, img.label)}
+      className="group relative rounded-xl border border-slate-200 overflow-hidden bg-slate-50 text-left cursor-pointer"
+    >
+      <img
+        src={src}
+        alt={img.label}
+        className="w-full h-24 object-cover group-hover:scale-105 transition-transform duration-150"
+      />
+      <div className="px-2 py-1 bg-white/95 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold text-slate-700">
+        <span className="truncate">{img.label}</span>
+        <ZoomIn className="w-3 h-3 text-slate-400 shrink-0" />
+      </div>
+    </button>
+  );
+};
 
 type DrawerTab = 'profile' | 'payout_kyc' | 'wallet_orders' | 'devices' | 'notes_timeline';
 
@@ -197,13 +253,23 @@ export const ResellerDetailDrawer: React.FC<ResellerDetailDrawerProps> = ({
     }
   };
 
-  const docImages: Array<{ label: string; url: string }> = [];
+  const docImages: DrawerDocItem[] = [];
   if (perms.canViewKycAndPayout) {
-    if (u.nidFrontUrl) docImages.push({ label: 'NID Front', url: u.nidFrontUrl });
-    if (u.nidBackUrl) docImages.push({ label: 'NID Back', url: u.nidBackUrl });
-    if (u.nidUrl && !u.nidFrontUrl) docImages.push({ label: 'NID Document', url: u.nidUrl });
-    if (u.birthCertificateUrl) {
-      docImages.push({ label: 'Birth Certificate', url: u.birthCertificateUrl });
+    if (u.nidFrontImageId || u.nidFrontUrl) {
+      docImages.push({ label: 'NID Front', imageId: u.nidFrontImageId, url: u.nidFrontUrl });
+    }
+    if (u.nidBackImageId || u.nidBackUrl) {
+      docImages.push({ label: 'NID Back', imageId: u.nidBackImageId, url: u.nidBackUrl });
+    }
+    if (u.nidUrl && !u.nidFrontImageId && !u.nidFrontUrl) {
+      docImages.push({ label: 'NID Document', url: u.nidUrl });
+    }
+    if (u.birthCertificateImageId || u.birthCertificateUrl) {
+      docImages.push({
+        label: 'Birth Certificate',
+        imageId: u.birthCertificateImageId,
+        url: u.birthCertificateUrl,
+      });
     }
   }
   if (u.shopLogoUrl) docImages.push({ label: 'Shop Logo', url: u.shopLogoUrl });
@@ -656,22 +722,11 @@ export const ResellerDetailDrawer: React.FC<ResellerDetailDrawerProps> = ({
                     ) : (
                       <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                         {docImages.map((img) => (
-                          <button
+                          <DrawerDocThumbCard
                             key={img.label}
-                            type="button"
-                            onClick={() => onOpenLightbox(img.url, img.label)}
-                            className="group relative rounded-xl border border-slate-200 overflow-hidden bg-slate-50 text-left cursor-pointer"
-                          >
-                            <img
-                              src={img.url}
-                              alt={img.label}
-                              className="w-full h-24 object-cover group-hover:scale-105 transition-transform duration-150"
-                            />
-                            <div className="px-2 py-1 bg-white/95 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold text-slate-700">
-                              <span className="truncate">{img.label}</span>
-                              <ZoomIn className="w-3 h-3 text-slate-400 shrink-0" />
-                            </div>
-                          </button>
+                            img={img}
+                            onOpenLightbox={onOpenLightbox}
+                          />
                         ))}
                       </div>
                     )}

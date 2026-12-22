@@ -21,6 +21,65 @@ import {
 } from '../../lib/lockedFieldsService';
 import { ChangeRequestForm } from './ChangeRequestForm';
 import { useScrollToTop } from '../../utils/scrollToTop';
+import { useResolvedPrivateImage } from '../common/PrivateImage';
+
+interface CRSectionAttachmentItem {
+  imageId?: string;
+  url?: string;
+}
+
+const CRSectionAttachmentButton: React.FC<{
+  item: CRSectionAttachmentItem;
+  index: number;
+  onZoom: (resolvedUrl: string) => void;
+}> = ({ item, index, onZoom }) => {
+  const { src, loading, error } = useResolvedPrivateImage(item.imageId, item.url);
+
+  if (loading) {
+    return (
+      <div className="w-full rounded-xl border border-slate-200 p-2 flex items-center gap-2.5">
+        <div className="w-12 h-12 rounded-lg bg-slate-200 animate-pulse" />
+        <div className="flex-1 min-w-0 space-y-1.5">
+          <div className="h-3.5 w-32 bg-slate-200 rounded animate-pulse" />
+          <div className="h-3 w-20 bg-slate-100 rounded animate-pulse" />
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !src) {
+    return (
+      <div className="w-full rounded-xl border border-slate-200 p-2 flex items-center gap-2.5 text-slate-400 text-[11.5px]">
+        <div className="w-12 h-12 rounded-lg bg-slate-100 flex items-center justify-center text-[9px] text-center px-1">
+          N/A
+        </div>
+        <span>Attached Document #{index + 1}: Image not available</span>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onZoom(src)}
+      className="w-full rounded-xl border border-slate-200 p-2 flex items-center gap-2.5 hover:border-[#0E9AA7] cursor-pointer text-left"
+    >
+      <img
+        src={src}
+        alt={`Attachment ${index + 1}`}
+        className="w-12 h-12 rounded-lg object-cover bg-slate-100"
+      />
+      <div className="flex-1 min-w-0">
+        <p className="font-bold text-slate-800 text-[12px]">
+          Attached Document #{index + 1}
+        </p>
+        <p className="text-[11px] text-[#0E9AA7] flex items-center gap-1">
+          Tap to zoom <ExternalLink className="w-3 h-3" />
+        </p>
+      </div>
+    </button>
+  );
+};
 
 interface ChangeRequestsSectionProps {
   user: UserProfile;
@@ -476,36 +535,60 @@ export const ChangeRequestsSection: React.FC<ChangeRequestsSectionProps> = ({
               )}
 
               {/* Attached Proof / Document Images */}
-              {[
-                selectedReq.newDocumentUrl,
-                selectedReq.proofUrl,
-                selectedReq.requestedData?.nidFrontUrl,
-                selectedReq.requestedData?.nidBackUrl,
-                selectedReq.requestedData?.birthCertificateUrl,
-              ]
-                .filter((u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx)
-                .map((imgUrl, idx) => (
-                  <button
-                    key={imgUrl}
-                    type="button"
-                    onClick={() => setZoomImageUrl(imgUrl)}
-                    className="w-full rounded-xl border border-slate-200 p-2 flex items-center gap-2.5 hover:border-[#0E9AA7] cursor-pointer text-left"
-                  >
-                    <img
-                      src={imgUrl}
-                      alt={`Attachment ${idx + 1}`}
-                      className="w-12 h-12 rounded-lg object-cover bg-slate-100"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <p className="font-bold text-slate-800 text-[12px]">
-                        Attached Document #{idx + 1}
-                      </p>
-                      <p className="text-[11px] text-[#0E9AA7] flex items-center gap-1">
-                        Tap to zoom <ExternalLink className="w-3 h-3" />
-                      </p>
-                    </div>
-                  </button>
-                ))}
+              {(() => {
+                const rawList: Array<CRSectionAttachmentItem | null> = [
+                  (selectedReq as any).newDocumentImageId || selectedReq.newDocumentUrl
+                    ? {
+                        imageId: (selectedReq as any).newDocumentImageId,
+                        url: selectedReq.newDocumentUrl,
+                      }
+                    : null,
+                  (selectedReq as any).proofImageId || selectedReq.proofUrl
+                    ? {
+                        imageId: (selectedReq as any).proofImageId,
+                        url: selectedReq.proofUrl,
+                      }
+                    : null,
+                  selectedReq.requestedData?.nidFrontImageId || selectedReq.requestedData?.nidFrontUrl
+                    ? {
+                        imageId: selectedReq.requestedData?.nidFrontImageId,
+                        url: selectedReq.requestedData?.nidFrontUrl,
+                      }
+                    : null,
+                  selectedReq.requestedData?.nidBackImageId || selectedReq.requestedData?.nidBackUrl
+                    ? {
+                        imageId: selectedReq.requestedData?.nidBackImageId,
+                        url: selectedReq.requestedData?.nidBackUrl,
+                      }
+                    : null,
+                  selectedReq.requestedData?.birthCertificateImageId ||
+                  selectedReq.requestedData?.birthCertificateUrl
+                    ? {
+                        imageId: selectedReq.requestedData?.birthCertificateImageId,
+                        url: selectedReq.requestedData?.birthCertificateUrl,
+                      }
+                    : null,
+                ];
+                const deduped = rawList.filter(
+                  (item, idx, arr): item is CRSectionAttachmentItem => {
+                    if (!item) return false;
+                    const key = `${item.imageId || ''}::${item.url || ''}`;
+                    return (
+                      arr.findIndex(
+                        (x) => x && `${x.imageId || ''}::${x.url || ''}` === key
+                      ) === idx
+                    );
+                  }
+                );
+                return deduped.map((item, idx) => (
+                  <CRSectionAttachmentButton
+                    key={`${item.imageId || item.url || ''}_${idx}`}
+                    item={item}
+                    index={idx}
+                    onZoom={(resolvedUrl) => setZoomImageUrl(resolvedUrl)}
+                  />
+                ));
+              })()}
 
               {/* 3-step Status Timeline */}
               <div className="rounded-xl border border-slate-200 p-3 space-y-2">

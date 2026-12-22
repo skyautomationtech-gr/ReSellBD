@@ -138,7 +138,7 @@ export const FeedbackForm: React.FC<FeedbackFormProps> = ({
         setImages((prev) => [...prev.slice(0, 2), { name: file.name, url: downloadUrl }]);
       }
     } catch (err: any) {
-      setError(err?.message || 'ছবি আপলোড করা যায়নি।');
+      setError(err?.message || 'Image upload is not available right now. Please try again later.');
     } finally {
       setUploadingEvidence(false);
       e.target.value = '';

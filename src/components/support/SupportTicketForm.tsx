@@ -142,7 +142,7 @@ export const SupportTicketForm: React.FC<SupportTicketFormProps> = ({
       setAttachmentType(file.type);
       setAttachmentPreview(downloadUrl);
     } catch (err: any) {
-      setError(err?.message || 'ফাইল আপলোড করা যায়নি।');
+      setError(err?.message || 'Image upload is not available right now. Please try again later.');
     } finally {
       setUploadingAttachment(false);
       e.target.value = '';

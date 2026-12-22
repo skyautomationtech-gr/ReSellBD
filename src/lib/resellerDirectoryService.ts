@@ -172,8 +172,10 @@ export function sanitizeUserDoc(id: string, raw: Record<string, any>): UserProfi
 
 export function computeProfileCompleteness(u: UserProfile): ProfileCompleteness {
   const docType = u.documentType || 'nid';
-  const hasNidImgs = Boolean((u.nidFrontUrl && u.nidBackUrl) || u.nidUrl);
-  const hasBirthImg = Boolean(u.birthCertificateUrl);
+  const hasNidImgs = Boolean(
+    (u.nidFrontImageId && u.nidBackImageId) || (u.nidFrontUrl && u.nidBackUrl) || u.nidUrl
+  );
+  const hasBirthImg = Boolean(u.birthCertificateImageId || u.birthCertificateUrl);
   const hasDocNumber = Boolean(
     (u.nidNumber && u.nidNumber.trim()) ||
       (u.birthCertificateNumber && u.birthCertificateNumber.trim())

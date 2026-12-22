@@ -64,6 +64,7 @@ import { useScrollToTop } from '../../utils/scrollToTop';
 interface AppVersionSectionProps {
   user: UserProfile;
   canAccessFullApp?: boolean;
+  hideHeader?: boolean;
   onRefreshUser?: () => void;
   onBack?: () => void;
 }
@@ -112,6 +113,7 @@ function getTagClasses(tag: ChangeItemTag): string {
 
 export const AppVersionSection: React.FC<AppVersionSectionProps> = ({
   user,
+  hideHeader: _hideHeader = false,
   onRefreshUser,
 }) => {
   const [appVersionInfo, setAppVersionInfo] = useState<AppVersionConfig | null>(null);

@@ -99,6 +99,7 @@ service cloud.firestore {
       return request.resource.data.diff(resource.data).affectedKeys().hasAny([
         'shopName', 'shopNameKey', 'email', 'dob', 'documentType',
         'nidNumber', 'nidUrl', 'nidFrontUrl', 'nidBackUrl',
+        'nidFrontImageId', 'nidBackImageId', 'birthCertificateImageId',
         'birthCertificateUrl', 'birthCertificateNumber',
         'payoutMethods', 'payoutMethod', 'accountNumber', 'accountHolderName',
         'bankName', 'branchName', 'routingNumber',
@@ -708,6 +709,42 @@ service cloud.firestore {
     // Verified email markers - strictly server-side (Admin SDK only)
     match /verifiedEmails/{docId} {
       allow read, write: if false;
+    }
+
+    // Private sensitive images (KYC documents, withdrawal proofs, support attachments)
+    match /privateImages/{imageId} {
+      allow get: if isSignedIn() && (
+        resource.data.ownerId == request.auth.uid ||
+        isSuperAdmin() ||
+        hasPermission('approve_resellers') ||
+        (hasPermission('manage_wallet') && resource.data.kind == 'withdrawal_proof') ||
+        (hasPermission('handle_support') && resource.data.kind == 'support_attachment')
+      );
+      allow list: if isSignedIn() && (
+        isSuperAdmin() ||
+        resource.data.ownerId == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+        isSessionValid() &&
+        request.resource.data.keys().hasOnly([
+          'ownerId', 'kind', 'dataUrl', 'sizeChars', 'createdAt'
+        ]) &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.resource.data.kind in [
+          'nid_front',
+          'nid_back',
+          'birth_certificate',
+          'withdrawal_proof',
+          'support_attachment'
+        ] &&
+        request.resource.data.dataUrl is string &&
+        request.resource.data.dataUrl.matches('^data:image/.*') &&
+        request.resource.data.dataUrl.size() < 400000 &&
+        request.resource.data.sizeChars is int &&
+        request.resource.data.sizeChars > 0 &&
+        request.resource.data.sizeChars < 400000;
+      allow update: if false;
+      allow delete: if isSuperAdmin();
     }
 
     // Unique Shop Name Reservations - strictly server-side / Cloud Functions only

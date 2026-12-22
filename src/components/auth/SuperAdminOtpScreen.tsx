@@ -141,7 +141,7 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
 
       if (formatted.isLocked || err?.isLocked) {
         if (retryAfter) setCooldown(retryAfter);
-        handleLockoutTrigger();
+        handleLockoutTrigger(retryAfter);
         return;
       }
 
@@ -152,10 +152,16 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
     }
   };
 
-  const handleLockoutTrigger = () => {
+  const handleLockoutTrigger = (serverRetryAfterSeconds?: number) => {
+    const lockSeconds =
+      typeof serverRetryAfterSeconds === 'number' && serverRetryAfterSeconds > 0
+        ? Math.ceil(serverRetryAfterSeconds)
+        : SUPER_ADMIN_OTP_LOCKOUT_MINUTES * 60;
+    const lockMinutes = Math.max(1, Math.ceil(lockSeconds / 60));
+
     setIsLocked(true);
-    setLockoutRemaining(SUPER_ADMIN_OTP_LOCKOUT_MINUTES * 60);
-    setErrorMessage(`Account locked for ${SUPER_ADMIN_OTP_LOCKOUT_MINUTES} minutes due to too many failed attempts.`);
+    setLockoutRemaining(lockSeconds);
+    setErrorMessage(`Account locked for ${lockMinutes} minute${lockMinutes === 1 ? '' : 's'} due to too many failed attempts.`);
     triggerHaptic('heavy');
 
     setTimeout(() => {
@@ -246,7 +252,11 @@ export const SuperAdminOtpScreen: React.FC<SuperAdminOtpScreenProps> = ({
         }, 650);
 
         if (remaining <= 0 || formatted.isLocked) {
-          handleLockoutTrigger();
+          const retryAfter =
+            typeof err?.retryAfterSeconds === 'number' && err.retryAfterSeconds > 0
+              ? Math.ceil(err.retryAfterSeconds)
+              : formatted.retryAfterSeconds;
+          handleLockoutTrigger(retryAfter);
           return;
         }
       }

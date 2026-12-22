@@ -26,6 +26,12 @@ import { RegistrationSuccessScreen } from './register/RegistrationSuccessScreen'
 import { DEFAULT_TERMS_POLICY, DEFAULT_PRIVACY_POLICY, PolicyDoc } from '../../data/defaultPolicies';
 import { finalizeResellerRegistration } from '../../lib/resellerRegistrationService';
 import { notifyResellerStatusEmail } from '../../lib/resellerStatusEmailService';
+import {
+  compressPrivateImageToDataUrl,
+  getPrivateImage,
+  saveCompressedImage,
+  type PrivateImageKind,
+} from '../../lib/privateImageService';
 import { 
   getDivisions, getDistricts, getUpazilasAndThanas, getUnionsOrWards,
   BdDivision, BdDistrict, BdUpazilaThana as BdUpazila, BdUnionWard as BdUnion 
@@ -177,6 +183,9 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
     nidFrontUrl: '',
     nidBackUrl: '',
     birthCertificateUrl: '',
+    nidFrontImageId: '',
+    nidBackImageId: '',
+    birthCertificateImageId: '',
 
     // Legacy fields for backward compatibility
     profilePhotoUrl: '',
@@ -283,6 +292,18 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
   // Upload progress tracking simulation per file
   const [uploadProgress, setUploadProgress] = useState<{ [key: string]: number }>({});
 
+  // In-memory KYC document files (uploaded to privateImages once Auth user exists) and UI previews
+  const [pendingDocFiles, setPendingDocFiles] = useState<{
+    nidFrontUrl?: File;
+    nidBackUrl?: File;
+    birthCertificateUrl?: File;
+  }>({});
+  const [docPreviews, setDocPreviews] = useState<{
+    nidFrontUrl?: string;
+    nidBackUrl?: string;
+    birthCertificateUrl?: string;
+  }>({});
+
   // Bangladesh Administrative Geocode Lists
   const [divisionsList, setDivisionsList] = useState<BdDivision[]>([]);
   const [districtsList, setDistrictsList] = useState<BdDistrict[]>([]);
@@ -340,11 +361,47 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
         nidFrontUrl: initialProfile.nidFrontUrl || initialProfile.nidUrl || '',
         nidBackUrl: initialProfile.nidBackUrl || '',
         birthCertificateUrl: initialProfile.birthCertificateUrl || '',
+        nidFrontImageId: initialProfile.nidFrontImageId || '',
+        nidBackImageId: initialProfile.nidBackImageId || '',
+        birthCertificateImageId: initialProfile.birthCertificateImageId || '',
         agreeToTerms: true,
         agreeToPrivacy: true,
         hasScrolledTerms: true,
         hasScrolledPrivacy: true,
       }));
+      // Resolve existing privateImages KYC previews on resubmit
+      const resolveExisting = async () => {
+        const nextPreviews: { nidFrontUrl?: string; nidBackUrl?: string; birthCertificateUrl?: string } = {};
+        if (initialProfile.nidFrontImageId) {
+          try {
+            nextPreviews.nidFrontUrl = await getPrivateImage(initialProfile.nidFrontImageId);
+          } catch {
+            // ignore
+          }
+        } else if (initialProfile.nidFrontUrl || initialProfile.nidUrl) {
+          nextPreviews.nidFrontUrl = initialProfile.nidFrontUrl || initialProfile.nidUrl;
+        }
+        if (initialProfile.nidBackImageId) {
+          try {
+            nextPreviews.nidBackUrl = await getPrivateImage(initialProfile.nidBackImageId);
+          } catch {
+            // ignore
+          }
+        } else if (initialProfile.nidBackUrl) {
+          nextPreviews.nidBackUrl = initialProfile.nidBackUrl;
+        }
+        if (initialProfile.birthCertificateImageId) {
+          try {
+            nextPreviews.birthCertificateUrl = await getPrivateImage(initialProfile.birthCertificateImageId);
+          } catch {
+            // ignore
+          }
+        } else if (initialProfile.birthCertificateUrl) {
+          nextPreviews.birthCertificateUrl = initialProfile.birthCertificateUrl;
+        }
+        setDocPreviews(nextPreviews);
+      };
+      resolveExisting();
     } else {
       try {
         const saved = localStorage.getItem(DRAFT_STORAGE_KEY);
@@ -352,6 +409,10 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
           const parsed = JSON.parse(saved);
           delete parsed.password;
           delete parsed.confirmPassword;
+          delete parsed.nidFrontUrl;
+          delete parsed.nidBackUrl;
+          delete parsed.birthCertificateUrl;
+          delete parsed.nidUrl;
           setFormData((prev) => ({ ...prev, ...parsed }));
         }
       } catch {
@@ -360,12 +421,16 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
     }
   }, [isResubmit, initialProfile]);
 
-  // Auto-save draft on form change (excluding passwords)
+  // Auto-save draft on form change (excluding passwords and sensitive KYC base64 data)
   useEffect(() => {
     try {
       const safeDraft = { ...formData };
       delete (safeDraft as any).password;
       delete (safeDraft as any).confirmPassword;
+      delete (safeDraft as any).nidFrontUrl;
+      delete (safeDraft as any).nidBackUrl;
+      delete (safeDraft as any).birthCertificateUrl;
+      delete (safeDraft as any).nidUrl;
       localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(safeDraft));
     } catch {
       // Ignore
@@ -374,7 +439,15 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
 
   // Warning when leaving with in-memory uploaded files
   useEffect(() => {
-    const hasUnsavedFiles = !!(formData.shopLogoUrl || formData.nidFrontUrl || formData.nidBackUrl || formData.birthCertificateUrl);
+    const hasUnsavedFiles = !!(
+      formData.shopLogoUrl ||
+      formData.nidFrontImageId ||
+      formData.nidBackImageId ||
+      formData.birthCertificateImageId ||
+      pendingDocFiles.nidFrontUrl ||
+      pendingDocFiles.nidBackUrl ||
+      pendingDocFiles.birthCertificateUrl
+    );
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (hasUnsavedFiles && currentStep < 8) {
         e.preventDefault();
@@ -383,7 +456,7 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [formData, currentStep]);
+  }, [formData, pendingDocFiles, currentStep]);
 
   // Load Divisions on mount
   useEffect(() => {
@@ -515,13 +588,22 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
 
     // Step 6
     if (formData.shopLogoUrl) score += 2;
-    if (formData.documentType === 'nid' ? (formData.nidFrontUrl || formData.nidBackUrl) : formData.birthCertificateUrl) score += 1;
+    const hasNid = Boolean(
+      (formData.nidFrontImageId || pendingDocFiles.nidFrontUrl || formData.nidFrontUrl) &&
+        (formData.nidBackImageId || pendingDocFiles.nidBackUrl || formData.nidBackUrl)
+    );
+    const hasBirthCert = Boolean(
+      formData.birthCertificateImageId ||
+        pendingDocFiles.birthCertificateUrl ||
+        formData.birthCertificateUrl
+    );
+    if (formData.documentType === 'nid' ? hasNid : hasBirthCert) score += 1;
 
     // Step 7
     if (formData.password.length >= 6 && formData.password === formData.confirmPassword) score += 1;
 
     return Math.min(100, Math.round((score / maxScore) * 100));
-  }, [formData]);
+  }, [formData, pendingDocFiles]);
 
   const triggerShake = (fieldKeys: string[]) => {
     setShakeFields(new Set(fieldKeys));
@@ -698,8 +780,22 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
       if (!formData.shopLogoUrl) {
         invalid.push('shopLogoUrl');
       }
-      if (formData.documentType === 'birth_certificate' && !formData.birthCertificateUrl) {
-        invalid.push('birthCertificateUrl');
+      if (formData.documentType === 'birth_certificate') {
+        const hasBirth = Boolean(
+          formData.birthCertificateImageId ||
+            pendingDocFiles.birthCertificateUrl ||
+            formData.birthCertificateUrl
+        );
+        if (!hasBirth) invalid.push('birthCertificateUrl');
+      } else {
+        const hasNidFront = Boolean(
+          formData.nidFrontImageId || pendingDocFiles.nidFrontUrl || formData.nidFrontUrl
+        );
+        const hasNidBack = Boolean(
+          formData.nidBackImageId || pendingDocFiles.nidBackUrl || formData.nidBackUrl
+        );
+        if (!hasNidFront) invalid.push('nidFrontUrl');
+        if (!hasNidBack) invalid.push('nidBackUrl');
       }
 
       if (invalid.length > 0) {
@@ -708,6 +804,8 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
           setStepError('Shop Logo (1:1 square image) is required.');
         } else if (invalid.includes('birthCertificateUrl')) {
           setStepError('Birth Certificate Photo is required when Birth Certificate is chosen as document type.');
+        } else {
+          setStepError('Both NID Front and NID Back photos are required.');
         }
         return false;
       }
@@ -817,29 +915,53 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
   };
 
   // Document Upload Handler (NID Front, NID Back, Birth Certificate)
-  const handleDocumentUpload = async (e: React.ChangeEvent<HTMLInputElement>, fieldKey: 'nidFrontUrl' | 'nidBackUrl' | 'birthCertificateUrl') => {
+  const handleDocumentUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    fieldKey: 'nidFrontUrl' | 'nidBackUrl' | 'birthCertificateUrl'
+  ) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      setStepError('Document file size exceeds 5MB limit.');
-      return;
-    }
+    const kindMap: Record<
+      'nidFrontUrl' | 'nidBackUrl' | 'birthCertificateUrl',
+      {
+        kind: PrivateImageKind;
+        idKey: 'nidFrontImageId' | 'nidBackImageId' | 'birthCertificateImageId';
+      }
+    > = {
+      nidFrontUrl: { kind: 'nid_front', idKey: 'nidFrontImageId' },
+      nidBackUrl: { kind: 'nid_back', idKey: 'nidBackImageId' },
+      birthCertificateUrl: { kind: 'birth_certificate', idKey: 'birthCertificateImageId' },
+    };
+    const { kind, idKey } = kindMap[fieldKey];
 
+    setStepError('');
     setUploadProgress((prev) => ({ ...prev, [fieldKey]: 35 }));
     try {
-      const compressed = await compressImage(file, 1200, 1200, 0.70);
+      // Validate format (jpeg/png/webp), 30MB max raw size, and compress under 380k chars immediately
+      const { dataUrl } = await compressPrivateImageToDataUrl(file);
       setUploadProgress((prev) => ({ ...prev, [fieldKey]: 75 }));
-      await new Promise((r) => setTimeout(r, 120));
-      setFormData((prev) => ({ ...prev, [fieldKey]: compressed }));
+
+      if (auth.currentUser?.uid) {
+        const imageId = await saveCompressedImage(file, { kind });
+        setFormData((prev) => ({ ...prev, [idKey]: imageId, [fieldKey]: '' }));
+        setPendingDocFiles((prev) => ({ ...prev, [fieldKey]: undefined }));
+      } else {
+        // New user hasn't created Firebase Auth account yet (Step 8); upload right after account creation
+        setPendingDocFiles((prev) => ({ ...prev, [fieldKey]: file }));
+        setFormData((prev) => ({ ...prev, [idKey]: '', [fieldKey]: '' }));
+      }
+
+      setDocPreviews((prev) => ({ ...prev, [fieldKey]: dataUrl }));
       setUploadProgress((prev) => ({ ...prev, [fieldKey]: 100 }));
       setTimeout(() => setUploadProgress((prev) => ({ ...prev, [fieldKey]: 0 })), 600);
       triggerHaptic('light');
-    } catch (err) {
-      console.error('Document compression error:', err);
-      setStepError('Failed to process image. Please try again.');
+    } catch (err: any) {
+      console.error('Document compression/upload error:', err);
+      setUploadProgress((prev) => ({ ...prev, [fieldKey]: 0 }));
+      setStepError(err?.message || 'Failed to process image. Please try again.');
     }
-    e.target.value = '';
   };
 
   // Final Registration Submission with multi-stage verification
@@ -947,9 +1069,12 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
           profilePhotoUrl: formData.profilePhotoUrl || formData.shopLogoUrl || '',
           shopPhotoUrl: formData.shopPhotoUrl || formData.shopLogoUrl || '',
           documentType: formData.documentType || 'nid',
-          nidFrontUrl: formData.nidFrontUrl || '',
-          nidBackUrl: formData.nidBackUrl || '',
-          birthCertificateUrl: formData.birthCertificateUrl || '',
+          nidFrontImageId: formData.nidFrontImageId || '',
+          nidBackImageId: formData.nidBackImageId || '',
+          birthCertificateImageId: formData.birthCertificateImageId || '',
+          nidFrontUrl: formData.nidFrontImageId ? '' : formData.nidFrontUrl || '',
+          nidBackUrl: formData.nidBackImageId ? '' : formData.nidBackUrl || '',
+          birthCertificateUrl: formData.birthCertificateImageId ? '' : formData.birthCertificateUrl || '',
           status: 'pending',
           rejectReason: null,
           rejectedSections: [],
@@ -1015,6 +1140,42 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
 
       setSubmittingStepText('2/4: Finalizing payout structure & KYC documents...');
 
+      let uploadedNidFrontId = formData.nidFrontImageId || '';
+      let uploadedNidBackId = formData.nidBackImageId || '';
+      let uploadedBirthCertId = formData.birthCertificateImageId || '';
+
+      try {
+        if (formData.documentType === 'birth_certificate') {
+          if (!uploadedBirthCertId && pendingDocFiles.birthCertificateUrl) {
+            uploadedBirthCertId = await saveCompressedImage(pendingDocFiles.birthCertificateUrl, {
+              kind: 'birth_certificate',
+            });
+          }
+        } else {
+          if (!uploadedNidFrontId && pendingDocFiles.nidFrontUrl) {
+            uploadedNidFrontId = await saveCompressedImage(pendingDocFiles.nidFrontUrl, {
+              kind: 'nid_front',
+            });
+          }
+          if (!uploadedNidBackId && pendingDocFiles.nidBackUrl) {
+            uploadedNidBackId = await saveCompressedImage(pendingDocFiles.nidBackUrl, {
+              kind: 'nid_back',
+            });
+          }
+        }
+      } catch (docUploadErr: any) {
+        try {
+          if (createdAuthUser) {
+            await createdAuthUser.delete();
+          }
+        } catch (delErr) {
+          console.warn('Could not delete half-created auth user after doc error:', delErr);
+        }
+        throw new Error(
+          docUploadErr?.message || 'Failed to upload verification document photo. Please try again.'
+        );
+      }
+
       // Build PayoutMethod object adhering to payoutMethods[] standard
       const defaultPayoutMethod: PayoutMethod = {
         id: 'payout_' + Date.now(),
@@ -1031,6 +1192,13 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
 
       const completeFormData = {
         ...formData,
+        nidFrontImageId: uploadedNidFrontId,
+        nidBackImageId: uploadedNidBackId,
+        birthCertificateImageId: uploadedBirthCertId,
+        nidFrontUrl: '',
+        nidBackUrl: '',
+        birthCertificateUrl: '',
+        nidUrl: '',
         payoutMethods: [defaultPayoutMethod],
       };
 
@@ -2284,25 +2452,31 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
                         {/* NID Front */}
                         <div className="space-y-1.5">
                           <label className="text-xs font-bold text-slate-200 flex items-center justify-between">
-                            <span>NID Front Side</span>
-                            {formData.nidFrontUrl && <span className="text-[10px] text-[#3DD055] font-bold">✓ Uploaded</span>}
+                            <span>NID Front Side <span className="text-[#3DD055]">*</span></span>
+                            {(docPreviews.nidFrontUrl || formData.nidFrontUrl || formData.nidFrontImageId) && (
+                              <span className="text-[10px] text-[#3DD055] font-bold">✓ Uploaded</span>
+                            )}
                           </label>
-                          {formData.nidFrontUrl ? (
+                          {docPreviews.nidFrontUrl || formData.nidFrontUrl ? (
                             <div className="relative rounded-xl overflow-hidden border border-[#3DD055] aspect-[16/10] bg-black/40">
-                              <img src={formData.nidFrontUrl} alt="NID Front" className="w-full h-full object-cover" />
+                              <img src={docPreviews.nidFrontUrl || formData.nidFrontUrl} alt="NID Front" className="w-full h-full object-cover" />
                               <button
                                 type="button"
-                                onClick={() => setFormData({ ...formData, nidFrontUrl: '' })}
+                                onClick={() => {
+                                  setFormData((prev) => ({ ...prev, nidFrontUrl: '', nidFrontImageId: '' }));
+                                  setPendingDocFiles((prev) => ({ ...prev, nidFrontUrl: undefined }));
+                                  setDocPreviews((prev) => ({ ...prev, nidFrontUrl: undefined }));
+                                }}
                                 className="absolute top-2 right-2 p-1 rounded-lg bg-black/60 text-rose-300 hover:text-white"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           ) : (
-                            <label className="rounded-xl border border-dashed border-white/25 hover:border-[#0E9AA7] bg-white/[0.03] flex flex-col items-center justify-center p-3 text-xs text-slate-300 cursor-pointer aspect-[16/10] transition-colors">
+                            <label className={`rounded-xl border border-dashed ${shakeFields.has('nidFrontUrl') ? 'border-rose-400 animate-shake' : 'border-white/25'} hover:border-[#0E9AA7] bg-white/[0.03] flex flex-col items-center justify-center p-3 text-xs text-slate-300 cursor-pointer aspect-[16/10] transition-colors`}>
                               <Camera className="w-5 h-5 text-slate-400 mb-1" />
                               <span className="font-semibold text-[11px]">Upload NID Front</span>
-                              <input type="file" accept="image/*" className="hidden" onChange={(e) => handleDocumentUpload(e, 'nidFrontUrl')} />
+                              <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => handleDocumentUpload(e, 'nidFrontUrl')} />
                             </label>
                           )}
                         </div>
@@ -2310,25 +2484,31 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
                         {/* NID Back */}
                         <div className="space-y-1.5">
                           <label className="text-xs font-bold text-slate-200 flex items-center justify-between">
-                            <span>NID Back Side</span>
-                            {formData.nidBackUrl && <span className="text-[10px] text-[#3DD055] font-bold">✓ Uploaded</span>}
+                            <span>NID Back Side <span className="text-[#3DD055]">*</span></span>
+                            {(docPreviews.nidBackUrl || formData.nidBackUrl || formData.nidBackImageId) && (
+                              <span className="text-[10px] text-[#3DD055] font-bold">✓ Uploaded</span>
+                            )}
                           </label>
-                          {formData.nidBackUrl ? (
+                          {docPreviews.nidBackUrl || formData.nidBackUrl ? (
                             <div className="relative rounded-xl overflow-hidden border border-[#3DD055] aspect-[16/10] bg-black/40">
-                              <img src={formData.nidBackUrl} alt="NID Back" className="w-full h-full object-cover" />
+                              <img src={docPreviews.nidBackUrl || formData.nidBackUrl} alt="NID Back" className="w-full h-full object-cover" />
                               <button
                                 type="button"
-                                onClick={() => setFormData({ ...formData, nidBackUrl: '' })}
+                                onClick={() => {
+                                  setFormData((prev) => ({ ...prev, nidBackUrl: '', nidBackImageId: '' }));
+                                  setPendingDocFiles((prev) => ({ ...prev, nidBackUrl: undefined }));
+                                  setDocPreviews((prev) => ({ ...prev, nidBackUrl: undefined }));
+                                }}
                                 className="absolute top-2 right-2 p-1 rounded-lg bg-black/60 text-rose-300 hover:text-white"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
                           ) : (
-                            <label className="rounded-xl border border-dashed border-white/25 hover:border-[#0E9AA7] bg-white/[0.03] flex flex-col items-center justify-center p-3 text-xs text-slate-300 cursor-pointer aspect-[16/10] transition-colors">
+                            <label className={`rounded-xl border border-dashed ${shakeFields.has('nidBackUrl') ? 'border-rose-400 animate-shake' : 'border-white/25'} hover:border-[#0E9AA7] bg-white/[0.03] flex flex-col items-center justify-center p-3 text-xs text-slate-300 cursor-pointer aspect-[16/10] transition-colors`}>
                               <Camera className="w-5 h-5 text-slate-400 mb-1" />
                               <span className="font-semibold text-[11px]">Upload NID Back</span>
-                              <input type="file" accept="image/*" className="hidden" onChange={(e) => handleDocumentUpload(e, 'nidBackUrl')} />
+                              <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => handleDocumentUpload(e, 'nidBackUrl')} />
                             </label>
                           )}
                         </div>
@@ -2339,15 +2519,21 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
                     <div className={`space-y-2 p-3.5 rounded-2xl bg-white/[0.04] border border-white/10 ${shakeFields.has('birthCertificateUrl') ? 'animate-shake' : ''}`}>
                       <label className="text-xs font-bold text-slate-200 flex items-center justify-between">
                         <span>Birth Certificate Photo <span className="text-[#3DD055]">*</span></span>
-                        {formData.birthCertificateUrl && <span className="text-[10px] text-[#3DD055] font-bold">✓ Uploaded</span>}
+                        {(docPreviews.birthCertificateUrl || formData.birthCertificateUrl || formData.birthCertificateImageId) && (
+                          <span className="text-[10px] text-[#3DD055] font-bold">✓ Uploaded</span>
+                        )}
                       </label>
 
-                      {formData.birthCertificateUrl ? (
+                      {docPreviews.birthCertificateUrl || formData.birthCertificateUrl ? (
                         <div className="relative rounded-xl overflow-hidden border border-[#3DD055] aspect-[16/10] bg-black/40 max-h-48">
-                          <img src={formData.birthCertificateUrl} alt="Birth Certificate" className="w-full h-full object-cover" />
+                          <img src={docPreviews.birthCertificateUrl || formData.birthCertificateUrl} alt="Birth Certificate" className="w-full h-full object-cover" />
                           <button
                             type="button"
-                            onClick={() => setFormData({ ...formData, birthCertificateUrl: '' })}
+                            onClick={() => {
+                              setFormData((prev) => ({ ...prev, birthCertificateUrl: '', birthCertificateImageId: '' }));
+                              setPendingDocFiles((prev) => ({ ...prev, birthCertificateUrl: undefined }));
+                              setDocPreviews((prev) => ({ ...prev, birthCertificateUrl: undefined }));
+                            }}
                             className="absolute top-2 right-2 p-1 rounded-lg bg-black/60 text-rose-300 hover:text-white"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -2357,8 +2543,8 @@ export const RegisterForm: React.FC<RegisterFormProps> = ({
                         <label className="rounded-xl border-2 border-dashed border-white/25 hover:border-[#3DD055] bg-white/[0.03] flex flex-col items-center justify-center p-6 text-xs text-slate-300 cursor-pointer transition-colors">
                           <FileText className="w-6 h-6 text-[#0E9AA7] mb-1.5" />
                           <span className="font-bold">Upload Clear Photo of Birth Certificate</span>
-                          <span className="text-[10px] text-slate-400">JPG, PNG or WEBP (Max 5MB)</span>
-                          <input type="file" accept="image/*" className="hidden" onChange={(e) => handleDocumentUpload(e, 'birthCertificateUrl')} />
+                          <span className="text-[10px] text-slate-400">JPG, PNG or WEBP (Max 30MB)</span>
+                          <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={(e) => handleDocumentUpload(e, 'birthCertificateUrl')} />
                         </label>
                       )}
                     </div>

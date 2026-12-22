@@ -15,12 +15,12 @@ export const TARGET_COMPRESSED_BYTES = 490 * 1024; // Target under 500 KB
 export const RETRY_COMPRESSION_THRESHOLD_BYTES = 800 * 1024; // Retry lower quality if over 800 KB
 export const MAX_LONGEST_SIDE_PX = 1280;
 export const UPLOAD_STALL_TIMEOUT_MS = 20 * 1000; // 20 seconds without progress change
-export const UPLOAD_OVERALL_TIMEOUT_MS = 90 * 1000; // 90 seconds overall upload limit
+export const UPLOAD_OVERALL_TIMEOUT_MS = 30 * 1000; // 30 seconds overall upload limit
 
 export const STORAGE_NOT_CONFIGURED_MESSAGE =
-  'স্টোরেজ কনফিগার করা নেই। (Storage is not configured)';
+  'Image upload is not available right now. Please try again later.';
 export const UPLOAD_TIMEOUT_MESSAGE =
-  'আপলোড করতে অনেক সময় লাগছে। ইন্টারনেট চেক করে আবার চেষ্টা করুন। (Upload is taking too long. Check your internet and try again.)';
+  'Image upload is not available right now. Please try again later.';
 
 export function getConfiguredStorageBucket(): string {
   const fromApp = typeof app?.options?.storageBucket === 'string' ? app.options.storageBucket.trim() : '';
@@ -52,6 +52,7 @@ export interface CompressOptions {
   maxLongestSide?: number;
   initialQuality?: number;
   targetMaxBytes?: number;
+  mimeType?: 'image/jpeg' | 'image/webp';
 }
 
 let webpSupportCache: boolean | null = null;
@@ -119,7 +120,12 @@ export function mapStorageError(err: any): string {
     console.error('[useImageUpload] Firebase Storage error code: storage/client-error');
   }
 
-  if (err?.isTimeout || code === 'storage/stalled-20s' || code === 'storage/timeout-90s') {
+  if (
+    err?.isTimeout ||
+    code === 'storage/stalled-20s' ||
+    code === 'storage/timeout-30s' ||
+    code === 'storage/timeout-90s'
+  ) {
     return UPLOAD_TIMEOUT_MESSAGE;
   }
 
@@ -127,45 +133,37 @@ export function mapStorageError(err: any): string {
     return STORAGE_NOT_CONFIGURED_MESSAGE;
   }
 
-  if (code === 'storage/unauthorized' || code === 'storage/unauthenticated') {
-    return 'আপলোডের অনুমতি নেই। অনুগ্রহ করে অ্যাকাউন্ট বা পারমিশন যাচাই করুন। (Upload not allowed (permission))';
-  }
-
-  if (
-    code === 'storage/unknown' ||
-    code === 'storage/bucket-not-found' ||
-    code === 'storage/project-not-found' ||
-    code === 'storage/no-default-bucket'
-  ) {
-    return 'স্টোরেজ সঠিকভাবে সেটআপ করা নেই। (Storage is not set up correctly)';
-  }
-
   if (code === 'storage/canceled') {
-    return 'আপলোড বাতিল করা হয়েছে। (Upload was canceled)';
+    return 'Upload was canceled.';
   }
 
   if (
     (typeof navigator !== 'undefined' && navigator.onLine === false) ||
-    code === 'storage/retry-limit-exceeded' ||
-    code === 'storage/server-file-wrong-size' ||
-    lowerMsg.includes('network') ||
     lowerMsg.includes('offline') ||
-    lowerMsg.includes('fetch') ||
     lowerMsg.includes('internet')
   ) {
-    return 'ইন্টারনেট সংযোগ নেই। সংযোগ চালু করে আবার চেষ্টা করুন। (No internet)';
+    return 'No internet connection. Please check your network and try again.';
   }
 
-  if (code === 'storage/quota-exceeded') {
-    return 'স্টোরেজ সীমা পূর্ণ হয়েছে। (Storage quota exceeded)';
+  if (
+    code === 'storage/unauthorized' ||
+    code === 'storage/unauthenticated' ||
+    code === 'storage/unknown' ||
+    code === 'storage/bucket-not-found' ||
+    code === 'storage/project-not-found' ||
+    code === 'storage/no-default-bucket' ||
+    code === 'storage/quota-exceeded' ||
+    code === 'storage/retry-limit-exceeded' ||
+    code === 'storage/server-file-wrong-size' ||
+    lowerMsg.includes('permission') ||
+    lowerMsg.includes('unauthorized') ||
+    lowerMsg.includes('network') ||
+    lowerMsg.includes('fetch')
+  ) {
+    return STORAGE_NOT_CONFIGURED_MESSAGE;
   }
 
-  if (lowerMsg.includes('permission') || lowerMsg.includes('unauthorized')) {
-    return 'আপলোডের অনুমতি নেই। (Upload not allowed (permission))';
-  }
-
-  if (msg) return msg;
-  return 'ছবি আপলোড করা যায়নি। আবার চেষ্টা করুন। (Failed to upload image. Please try again.)';
+  return STORAGE_NOT_CONFIGURED_MESSAGE;
 }
 
 function generateUniqueFileName(ext: string): string {
@@ -284,7 +282,12 @@ export async function compressImageToBlob(
     const longest = Math.max(decoded.width, decoded.height);
     const scale = longest > maxSide ? maxSide / longest : 1;
 
-    const useWebp = supportsWebpEncoding();
+    const useWebp =
+      options.mimeType === 'image/jpeg'
+        ? false
+        : options.mimeType === 'image/webp'
+          ? true
+          : supportsWebpEncoding();
     const mimeType = useWebp ? 'image/webp' : 'image/jpeg';
     const ext = useWebp ? 'webp' : 'jpg';
 
@@ -434,7 +437,7 @@ function runResumableUploadWithTimeouts(
       settled = true;
       abortedByTimeout = true;
       cleanupTimers();
-      const timeoutCode = reason === 'overall' ? 'storage/timeout-90s' : 'storage/stalled-20s';
+      const timeoutCode = reason === 'overall' ? 'storage/timeout-30s' : 'storage/stalled-20s';
       console.error('[useImageUpload] Firebase Storage error code:', timeoutCode);
       try {
         task.cancel();
@@ -522,16 +525,14 @@ export async function uploadImageToStorage(
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     console.error('[useImageUpload] Firebase Storage error code: storage/network-offline');
-    throw new Error('ইন্টারনেট সংযোগ নেই। সংযোগ চালু করে আবার চেষ্টা করুন। (No internet)');
+    throw new Error('No internet connection. Please check your network and try again.');
   }
 
   validateImageFile(file);
 
   if (!auth.currentUser) {
     console.error('[useImageUpload] Firebase Storage error code: storage/unauthenticated');
-    throw new Error(
-      'আপলোডের অনুমতি নেই। ছবি আপলোড করতে অনুগ্রহ করে লগইন করুন। (Upload not allowed (permission))'
-    );
+    throw new Error('Please sign in to upload images.');
   }
 
   options.onPreparing?.();
@@ -580,16 +581,14 @@ export async function uploadAttachmentToStorage(
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     console.error('[useImageUpload] Firebase Storage error code: storage/network-offline');
-    throw new Error('ইন্টারনেট সংযোগ নেই। সংযোগ চালু করে আবার চেষ্টা করুন। (No internet)');
+    throw new Error('No internet connection. Please check your network and try again.');
   }
   if (!auth.currentUser) {
     console.error('[useImageUpload] Firebase Storage error code: storage/unauthenticated');
-    throw new Error(
-      'আপলোডের অনুমতি নেই। আপলোড করতে অনুগ্রহ করে লগইন করুন। (Upload not allowed (permission))'
-    );
+    throw new Error('Please sign in to upload attachments.');
   }
   if (file.size > MAX_ATTACHMENT_BYTES) {
-    throw new Error('ফাইলের সাইজ ৫ MB-এর বেশি হতে পারবে না। (File size exceeds 5 MB limit.)');
+    throw new Error('File size exceeds 5 MB limit.');
   }
 
   const allowed = options.allowedMimeTypes || ['application/pdf'];

@@ -18,6 +18,7 @@ import { useScrollToTop } from '../../utils/scrollToTop';
 interface PrivacyDataSectionProps {
   user: UserProfile;
   canAccessFullApp?: boolean;
+  hideHeader?: boolean;
   onNavigateSection?: (section: string) => void;
   onOpenPolicy?: (policyKey: string) => void;
   onRefreshUser?: () => void;
@@ -37,6 +38,7 @@ interface AccountRequest {
 export const PrivacyDataSection: React.FC<PrivacyDataSectionProps> = ({
   user,
   canAccessFullApp = true,
+  hideHeader: _hideHeader = false,
   onNavigateSection,
   onOpenPolicy,
   onRefreshUser,

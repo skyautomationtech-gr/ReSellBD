@@ -7,6 +7,7 @@ import { UserProfile, Wallet, WithdrawalRequest } from '../../types';
 import { formatResellerId } from '../../lib/resellerIdHelper';
 import { logAuditAction } from '../../lib/auditLogger';
 import { createAppNotification } from '../../lib/notificationHelper';
+import { PrivateImage } from '../common/PrivateImage';
 import { 
   Clock, CheckCircle2, XCircle, AlertCircle, Loader2, Check, X, 
   Eye, FileText, Building2, Smartphone, Search, Filter, RefreshCw
@@ -31,7 +32,7 @@ export const AdminWithdrawalManager: React.FC<AdminWithdrawalManagerProps> = ({ 
   const [rejectionNotes, setRejectionNotes] = useState('');
 
   // Proof View modal
-  const [selectedProofUrl, setSelectedProofUrl] = useState<string | null>(null);
+  const [selectedProof, setSelectedProof] = useState<{ imageId?: string | null; url?: string | null } | null>(null);
 
   useEffect(() => {
     fetchWithdrawalRequests();
@@ -495,9 +496,14 @@ export const AdminWithdrawalManager: React.FC<AdminWithdrawalManagerProps> = ({ 
 
                       <td className="px-4 py-3 text-center">
                         <div className="flex items-center justify-center gap-1.5">
-                          {reqItem.proofUrl && (
+                          {(reqItem.proofImageId || reqItem.proofUrl) && (
                             <button
-                              onClick={() => setSelectedProofUrl(reqItem.proofUrl || null)}
+                              onClick={() =>
+                                setSelectedProof({
+                                  imageId: reqItem.proofImageId || null,
+                                  url: reqItem.proofUrl || null,
+                                })
+                              }
                               className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs transition-colors cursor-pointer"
                               title="View Attached Proof Document"
                             >
@@ -612,9 +618,14 @@ export const AdminWithdrawalManager: React.FC<AdminWithdrawalManagerProps> = ({ 
 
                   {/* Actions */}
                   <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-slate-200/40">
-                    {reqItem.proofUrl && (
+                    {(reqItem.proofImageId || reqItem.proofUrl) && (
                       <button
-                        onClick={() => setSelectedProofUrl(reqItem.proofUrl || null)}
+                        onClick={() =>
+                          setSelectedProof({
+                            imageId: reqItem.proofImageId || null,
+                            url: reqItem.proofUrl || null,
+                          })
+                        }
                         className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center gap-1 border border-slate-200"
                         title="View Attached Proof Document"
                       >
@@ -656,28 +667,31 @@ export const AdminWithdrawalManager: React.FC<AdminWithdrawalManagerProps> = ({ 
       )}
 
       {/* Proof Modal */}
-      {selectedProofUrl && (
+      {selectedProof && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50">
           <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h4 className="text-sm font-extrabold text-slate-900">Verification Document Proof</h4>
               <button
-                onClick={() => setSelectedProofUrl(null)}
+                onClick={() => setSelectedProof(null)}
                 className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center max-h-96">
-              <img
-                src={selectedProofUrl}
+            <div className="p-2 bg-slate-50 border border-slate-200 rounded-xl overflow-hidden flex items-center justify-center max-h-96 min-h-40">
+              <PrivateImage
+                imageId={selectedProof.imageId}
+                legacyUrl={selectedProof.url}
                 alt="Withdrawal Verification Proof"
                 className="max-h-80 max-w-full object-contain rounded-lg"
+                skeletonClassName="w-full h-56 rounded-lg animate-pulse bg-slate-200"
+                errorClassName="w-full h-40 rounded-lg bg-slate-100 text-slate-500 flex flex-col items-center justify-center gap-1 text-xs"
               />
             </div>
             <div className="text-right">
               <button
-                onClick={() => setSelectedProofUrl(null)}
+                onClick={() => setSelectedProof(null)}
                 className="px-4 py-2 bg-slate-900 text-white font-bold text-xs rounded-xl"
               >
                 Close Preview

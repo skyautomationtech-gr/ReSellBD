@@ -4,8 +4,8 @@ import {
   collection, doc, getDoc, getDocFromServer, setDoc, updateDoc, deleteDoc, getDocs, 
   query, orderBy, limit, serverTimestamp, arrayRemove, onSnapshot, Timestamp 
 } from 'firebase/firestore';
-import { httpsCallable } from 'firebase/functions';
-import { db, functions } from './firebase';
+import { auth, db } from './firebase';
+import { getApiBaseUrl } from './emailOtpService';
 
 /** Retention period for login history (in minutes). Easy to change. */
 export const LOGIN_HISTORY_RETENTION_MINUTES = 60;
@@ -632,9 +632,50 @@ export function subscribeUserLoginHistory(
   return unsub;
 }
 
+async function postDeviceRoute<T = any>(
+  endpoint: string,
+  payload: Record<string, any>
+): Promise<T> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in again.');
+  }
+
+  const sendOnce = async (forceRefresh: boolean): Promise<Response> => {
+    const idToken = await currentUser.getIdToken(forceRefresh);
+    return fetch(`${getApiBaseUrl()}${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify(payload),
+    });
+  };
+
+  let res = await sendOnce(false);
+  if (res.status === 401) {
+    res = await sendOnce(true);
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Unexpected server response. Please try again.');
+  }
+
+  const data = await res.json();
+  if (!res.ok || !data?.ok) {
+    throw new Error(data?.message || 'Request failed. Please try again.');
+  }
+
+  return data as T;
+}
+
 /**
  * Sign out one specific remote device:
- * Deletes the device record directly from Firestore so it disappears immediately.
+ * Revokes the session on the server (marks userSessions revoked and device doc signed_out)
+ * and sends a force_logout push so the remote device disconnects immediately.
  */
 export async function signOutSingleDevice(userId: string, targetDeviceId: string): Promise<boolean> {
   if (!userId || !targetDeviceId) return false;
@@ -651,30 +692,20 @@ export async function signOutSingleDevice(userId: string, targetDeviceId: string
       tokenToRemove = dData.fcmToken || null;
     }
 
-    // Delete record immediately from Firestore so the device row disappears from every active list
-    await deleteDoc(devRef).catch(() => {});
+    // 1. Revoke on server via authenticated route BEFORE deleting local/remote record
+    // so the remote device detects status: 'signed_out' and receives the force_logout push.
+    await postDeviceRoute('/api/device/logout-device', {
+      sessionId: targetSessionId || targetDeviceId,
+      deviceId: targetDeviceId,
+      targetSessionId,
+    });
 
-    // 1. Try Cloud Function logoutDevice (sends force_logout FCM with targetSessionId)
-    try {
-      const logoutFn = httpsCallable<{ deviceId: string; targetSessionId?: string | null }, { success: boolean }>(functions, 'logoutDevice');
-      await logoutFn({ deviceId: targetDeviceId, targetSessionId });
-    } catch (cfErr) {
-      console.warn('Callable logoutDevice notice:', cfErr);
-    }
-
-    // 2. Remove token from user document array
+    // 2. Remove token from user document array as a safety fallback
     if (tokenToRemove) {
       await updateDoc(doc(db, 'users', userId), {
         fcmTokens: arrayRemove(tokenToRemove),
       }).catch(() => {});
     }
-
-    // 3. Invoke server proxy endpoint for single device
-    await fetch('/api/auth-logout-device', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ uid: userId, deviceId: targetDeviceId, targetSessionId }),
-    }).catch(() => {});
 
     return true;
   } catch (err) {
@@ -685,48 +716,13 @@ export async function signOutSingleDevice(userId: string, targetDeviceId: string
 
 /**
  * Log out from ALL devices:
- * Deletes all device records from Firestore so they disappear immediately.
+ * Revokes refresh tokens, all userSessions docs, and all device records via the server API.
  */
 export async function signOutAllDevices(userId: string): Promise<boolean> {
   if (!userId) return false;
 
   try {
-    // 1. Delete all device records in users/{uid}/devices directly from Firestore
-    const devicesCol = collection(db, 'users', userId, 'devices');
-    const snap = await getDocs(devicesCol);
-    await Promise.all(
-      snap.docs.map((d) => deleteDoc(d.ref).catch(() => {}))
-    );
-
-    // 2. Invalidate all sessions via sessionsValidFrom and wipe fcmTokens
-    await updateDoc(doc(db, 'users', userId), {
-      sessionsValidFrom: serverTimestamp(),
-      fcmTokens: [],
-      fcmToken: null,
-    }).catch(() => {});
-
-    // 3. Try Cloud Function logoutAllDevices
-    try {
-      const logoutAllFn = httpsCallable<void, { success: boolean }>(functions, 'logoutAllDevices');
-      await logoutAllFn();
-    } catch (cfErr) {
-      console.warn('Callable logoutAllDevices notice:', cfErr);
-    }
-
-    // 4. Invoke local server revocation endpoints
-    await Promise.allSettled([
-      fetch('/api/auth-logout-all-devices', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uid: userId }),
-      }),
-      fetch('/api/auth-revoke-tokens', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ uid: userId }),
-      }),
-    ]);
-
+    await postDeviceRoute('/api/device/logout-all', {});
     return true;
   } catch (err) {
     console.error('Error logging out all devices:', err);

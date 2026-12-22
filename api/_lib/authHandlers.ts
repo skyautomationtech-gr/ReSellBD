@@ -83,6 +83,14 @@ function sanitizeAssetUrl(raw: unknown, maxLen = 700_000): string {
   return trimmed.slice(0, maxLen);
 }
 
+const PRIVATE_IMAGE_ID_REGEX = /^[A-Za-z0-9_-]{8,128}$/;
+
+function sanitizePrivateImageId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return PRIVATE_IMAGE_ID_REGEX.test(trimmed) ? trimmed : '';
+}
+
 function parseTimestampMs(val: any): number {
   if (!val) return 0;
   if (typeof val.toDate === 'function') return val.toDate().getTime();
@@ -310,6 +318,78 @@ export async function handleFinalizeRegistration(req: Request, res: Response): P
   const rawDocType = String(formData.documentType || 'nid').trim().toLowerCase();
   const documentType = ALLOWED_DOC_TYPES.has(rawDocType) ? rawDocType : 'nid';
 
+  const nidFrontImageId = sanitizePrivateImageId(formData.nidFrontImageId);
+  const nidBackImageId = sanitizePrivateImageId(formData.nidBackImageId);
+  const birthCertificateImageId = sanitizePrivateImageId(formData.birthCertificateImageId);
+
+  if (documentType === 'nid' && (!nidFrontImageId || !nidBackImageId)) {
+    res.status(400).json({
+      ok: false,
+      code: 'invalid_argument',
+      message: 'NID front and back photos are required.',
+    });
+    return;
+  }
+
+  if (documentType === 'birth_certificate' && !birthCertificateImageId) {
+    res.status(400).json({
+      ok: false,
+      code: 'invalid_argument',
+      message: 'Birth certificate photo is required.',
+    });
+    return;
+  }
+
+  const requiredImageChecks: Array<{ id: string; expectedKind: string }> =
+    documentType === 'birth_certificate'
+      ? [{ id: birthCertificateImageId, expectedKind: 'birth_certificate' }]
+      : [
+          { id: nidFrontImageId, expectedKind: 'nid_front' },
+          { id: nidBackImageId, expectedKind: 'nid_back' },
+        ];
+
+  try {
+    const snaps = await Promise.all(
+      requiredImageChecks.map((item) => db.collection('privateImages').doc(item.id).get())
+    );
+    for (let i = 0; i < snaps.length; i++) {
+      const snap = snaps[i];
+      if (!snap.exists) {
+        res.status(400).json({
+          ok: false,
+          code: 'invalid_argument',
+          message: 'Uploaded verification photo could not be found. Please upload again.',
+        });
+        return;
+      }
+      const imgData = snap.data() || {};
+      if (imgData.ownerId !== uid) {
+        res.status(403).json({
+          ok: false,
+          code: 'forbidden',
+          message: 'Verification photo does not belong to your account.',
+        });
+        return;
+      }
+      if (imgData.kind && imgData.kind !== requiredImageChecks[i].expectedKind) {
+        res.status(400).json({
+          ok: false,
+          code: 'invalid_argument',
+          message: 'Verification photo type mismatch.',
+        });
+        return;
+      }
+    }
+  } catch (imgErr: any) {
+    console.error('[finalizeRegistration] privateImages verify failed:', imgErr?.message || imgErr);
+    res.status(500).json({
+      ok: false,
+      code: 'server',
+      message: 'Could not verify uploaded documents. Please try again.',
+    });
+    return;
+  }
+
   const accountNumber = sanitizeString(formData.accountNumber, 64);
   const payoutMethods = Array.isArray(formData.payoutMethods)
     ? formData.payoutMethods.slice(0, 5)
@@ -395,9 +475,6 @@ export async function handleFinalizeRegistration(req: Request, res: Response): P
       });
 
       const shopLogoUrl = sanitizeAssetUrl(formData.shopLogoUrl);
-      const nidFrontUrl = sanitizeAssetUrl(formData.nidFrontUrl);
-      const nidBackUrl = sanitizeAssetUrl(formData.nidBackUrl);
-      const birthCertificateUrl = sanitizeAssetUrl(formData.birthCertificateUrl);
 
       const userPayload = {
         uid,
@@ -455,13 +532,17 @@ export async function handleFinalizeRegistration(req: Request, res: Response): P
         documentType,
         nidNumber: sanitizeString(formData.nidNumber, 40),
         birthCertificateNumber: sanitizeString(formData.birthCertificateNumber, 40),
-        nidFrontUrl,
-        nidBackUrl,
-        birthCertificateUrl,
+        nidFrontImageId: documentType === 'nid' ? nidFrontImageId : '',
+        nidBackImageId: documentType === 'nid' ? nidBackImageId : '',
+        birthCertificateImageId: documentType === 'birth_certificate' ? birthCertificateImageId : '',
+        nidFrontUrl: '',
+        nidBackUrl: '',
+        birthCertificateUrl: '',
+        documentsSubmitted: true,
 
         profilePhotoUrl: shopLogoUrl,
         shopPhotoUrl: shopLogoUrl,
-        nidUrl: nidFrontUrl || birthCertificateUrl || '',
+        nidUrl: '',
       };
 
       t.set(userRef, userPayload);
